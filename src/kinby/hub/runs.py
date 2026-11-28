@@ -607,23 +607,59 @@ class FactoryRuns:
         return moved
 
     def _enqueue(self, run: FactoryRun) -> None:
-        """Queue the run's step for its workbench.
+        """Queue the run's step for its workbench, passing over any steps whose ``when`` value is
+        absent or falsy.
 
         A step that cannot start fails an attempt right away: its own, or that of the step that
         should have produced a value it requires.
         """
         if run.step is None:
             raise ValueError(f'Factory run "{run.run_id}" is at no step to queue.')
-        placed = self._placed(run, run.step)
+        ready = self._skip_unmet_when(run)
+        if ready is None or ready.step is None:
+            return
+        placed = self._placed(ready, ready.step)
         if isinstance(placed, _Refused):
-            self._publish(self._registry.begin_attempt(run.run_id, placed.step))
-            self._advance(run.run_id, StepResult(ending=StepEnding.FAILED, summary=placed.reason))
+            self._publish(self._registry.begin_attempt(ready.run_id, placed.step))
+            self._advance(ready.run_id, StepResult(ending=StepEnding.FAILED, summary=placed.reason))
             return
         if isinstance(placed, WaitStep | ApproveStep):
-            self._park(run.run_id, placed)
+            self._park(ready.run_id, placed)
             return
         workbench_id, queued = placed
         self._queue(workbench_id).put_nowait(queued)
+
+    def _skip_unmet_when(self, run: FactoryRun) -> FactoryRun | None:
+        """Move *run* past any steps whose ``when`` value is absent or falsy.
+
+        Returns the run at the first runnable step, or None when skipping reaches the end of the
+        factory and settles the run as done (or needs human when ``done_requires`` is unmet).
+        """
+        factory = self._file(run.factory, run.version)
+        if factory is None or run.step is None:
+            return run
+        current = _step(factory, run.step)
+        if current is None or current.when is None:
+            return run
+        held = run.work_item | self._results(run, factory, current.id)
+        while current is not None and current.when is not None and not held.get(current.when):
+            current = _next_on(factory, current)
+        if current is None:
+            unfinishable = _unfinishable(held, factory.done_requires)
+            if unfinishable is None:
+                self._move(run.run_id, FactoryRunStatus.DONE, None, skipped_from=run.step)
+                return None
+            self._publish(self._registry.begin_attempt(run.run_id, run.step))
+            self._advance(
+                run.run_id, StepResult(ending=StepEnding.NEEDS_HUMAN, summary=unfinishable)
+            )
+            return None
+        if current.id != run.step:
+            run = self._registry.move_run(
+                run.run_id, FactoryRunStatus.QUEUED, current.id, skipped_from=run.step
+            )
+            self._publish(run)
+        return run
 
     def _queue(self, instance_id: UUID) -> asyncio.Queue[_Queued]:
         """The workbench's or the owner's queue, with the worker that empties it."""
@@ -924,7 +960,15 @@ class FactoryRuns:
             if last is not None and last[0] > at:
                 recorded.update((name, (at, value)) for name, value in last[1].items())
 
+        def rewind(step_id: StepId) -> None:
+            nonlocal last, retrying
+            start(step_id)
+            last, retrying = None, None
+
+        per_attempt, pending_skip = self._registry.run_skipped_from(run.run_id)
         for attempt in self._registry.attempts(run.run_id):
+            if (skipped := per_attempt.get((attempt.step, attempt.attempt))) is not None:
+                rewind(skipped)
             start(attempt.step)
             last, retrying = None, attempt.step
             index = order.get(attempt.step, -1)
@@ -933,6 +977,8 @@ class FactoryRuns:
                 last, retrying = (index, attempt.values), None
             elif _runs_again(factory, attempt):
                 recorded |= {name: (index, value) for name, value in attempt.values.items()}
+        if pending_skip is not None:
+            rewind(pending_skip)
         if starting is not None:
             start(starting)
         results = self._named_values(run, factory)
@@ -1244,7 +1290,14 @@ class FactoryRuns:
             self._report(factory, factory.needs_human, moved, result.summary)
         return moved
 
-    def _move(self, run_id: UUID, status: FactoryRunStatus, step: StepId | None) -> FactoryRun:
+    def _move(
+        self,
+        run_id: UUID,
+        status: FactoryRunStatus,
+        step: StepId | None,
+        *,
+        skipped_from: StepId | None = None,
+    ) -> FactoryRun:
         """Put the run in *status* at *step*, and tell the instance that handed it in when that
         stops it. A run that ends done or cancelled gets the factory's ended call, and a line's
         run then loses its folder, and the tree of its factory version goes once no other run
@@ -1252,7 +1305,9 @@ class FactoryRuns:
         run = self._existing(run_id)
         factory = self._file(run.factory, run.version)
         ended = factory.ended if factory is not None and status in _ENDS else None
-        moved = self._registry.move_run(run_id, status, step, ended_call=ended is not None)
+        moved = self._registry.move_run(
+            run_id, status, step, ended_call=ended is not None, skipped_from=skipped_from
+        )
         self._publish(moved)
         if status in _ENDS and ended is None:
             self._drop_folder(moved)
@@ -1378,7 +1433,12 @@ class FactoryRuns:
 
         A run that ended done is at no step, so the call names the step of its last attempt.
         """
-        step = run.step if run.step is not None else self._registry.attempts(run.run_id)[-1].step
+        attempts = self._registry.attempts(run.run_id)
+        step = (
+            run.step
+            if run.step is not None
+            else (attempts[-1].step if attempts else factory.steps[0].id)
+        )
         placed = self._workbench(run)
         if run.version is not None:
             self._factories.keep_tree(run.factory, run.version)
