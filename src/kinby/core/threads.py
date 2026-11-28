@@ -21,6 +21,7 @@ from kinby.contracts import (
     NotificationRefused,
     Origin,
     PermissionMode,
+    ReminderOrigin,
     RoutineName,
     RoutineOrigin,
     SignalReceived,
@@ -222,7 +223,7 @@ def is_in(summary: ThreadSummary, events: Sequence[Event], thread_filter: Thread
             return summary.status in _PARKED or (
                 not summary.archived
                 and (
-                    isinstance(summary.origin, UserOrigin)
+                    isinstance(summary.origin, UserOrigin | ReminderOrigin)
                     or summary.status in {ThreadStatus.FAILED, ThreadStatus.AWAITING_REPLY}
                     or user_started_a_turn(events)
                 )

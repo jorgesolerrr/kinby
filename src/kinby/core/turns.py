@@ -709,6 +709,29 @@ class Turns:
             lambda: self._store.create(title).id, message, origin, uuid4(), skills=skills
         )
 
+    async def wake_claimed(
+        self,
+        thread_id: UUID | None,
+        title: str | None,
+        message: str,
+        origin: Origin,
+        claim: Callable[[UUID, UUID], None],
+    ) -> AcceptedResult:
+        """Wake the thread, or a fresh one titled *title*, once *claim* takes the turn's thread
+        and id. A turn refused before it starts leaves *claim* uncalled."""
+        self.require_available()
+        if thread_id is not None:
+            self.require_thread(thread_id)
+            self._require_idle(thread_id)
+        turn_id = uuid4()
+
+        def claimed() -> UUID:
+            woken = self._store.create(title).id if thread_id is None else thread_id
+            claim(woken, turn_id)
+            return woken
+
+        return await self._wake(claimed, message, origin, turn_id)
+
     async def _wake(
         self,
         thread: Callable[[], UUID],

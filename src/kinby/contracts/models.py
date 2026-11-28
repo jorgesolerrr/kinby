@@ -344,8 +344,22 @@ class HomeInstanceOrigin(ContractModel):
     kind: Literal["home-instance"] = "home-instance"
 
 
+class ReminderTrigger(StrEnum):
+    SCHEDULED = "scheduled"
+    CATCH_UP = "catch-up"
+
+
+class ReminderOrigin(ContractModel):
+    """A reminder's firing. A catch-up fires late, after the instance was down when it came due."""
+
+    kind: Literal["reminder"] = "reminder"
+    reminder_id: UUID
+    scheduled_for: datetime
+    trigger: ReminderTrigger
+
+
 Origin = Annotated[
-    UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin,
+    UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin | ReminderOrigin,
     Field(discriminator="kind"),
 ]
 
@@ -2753,6 +2767,97 @@ class RoutineSummary(ContractModel):
 class RoutineListResult(ContractModel):
     routines: list[RoutineSummary]
     warnings: tuple[Warning, ...]
+
+
+#: A positive duration of days, hours, minutes and seconds, in that order: ``30m``, ``1h30m``.
+ReminderDelay = NewType("ReminderDelay", str)
+
+
+class ReminderStatus(StrEnum):
+    PENDING = "pending"
+    FIRED = "fired"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class ReminderTurnOutcome(StrEnum):
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+
+
+class ReminderListCommand(ContractModel):
+    #: Whether fired, cancelled and failed reminders are listed too.
+    closed: bool = False
+
+
+class ReminderCreateCommand(ContractModel):
+    prompt: Annotated[str, Field(min_length=1)]
+    title: Annotated[str, Field(min_length=1)] | None = None
+    #: How long from now it comes due. Give it or ``at``.
+    delay: ReminderDelay | None = None
+    #: When it comes due. Without an offset, a local time in ``timezone``.
+    at: datetime | None = None
+    #: The IANA time zone a local ``at`` reads in and the reminder shows in. Defaults to the
+    #: instance's routines time zone.
+    timezone: str | None = None
+
+    @model_validator(mode="after")
+    def _one_time(self) -> Self:
+        if (self.delay is None) == (self.at is None):
+            raise ValueError("Give the reminder a delay or an at, not both.")
+        return self
+
+
+class ReminderUpdateCommand(ContractModel):
+    """Changes a pending reminder. What it leaves out stays as it was."""
+
+    id: UUID
+    prompt: Annotated[str, Field(min_length=1)] | None = None
+    title: Annotated[str, Field(min_length=1)] | None = None
+    delay: ReminderDelay | None = None
+    at: datetime | None = None
+    #: The IANA time zone a new local ``at`` reads in and the reminder shows in from now on.
+    #: Defaults to the reminder's own.
+    timezone: str | None = None
+
+    @model_validator(mode="after")
+    def _one_time(self) -> Self:
+        if self.delay is not None and self.at is not None:
+            raise ValueError("Give the reminder a delay or an at, not both.")
+        if self.timezone is not None and self.delay is None and self.at is None:
+            raise ValueError("A timezone changes only with a new delay or at.")
+        return self
+
+
+class ReminderCancelCommand(ContractModel):
+    id: UUID
+
+
+class ReminderSummary(ContractModel):
+    id: UUID
+    prompt: str
+    title: str | None
+    #: The thread it wakes in. None opens a fresh one.
+    thread_id: UUID | None
+    due_at: datetime
+    #: ``due_at`` in ``timezone``, with its offset.
+    local_due_at: datetime
+    timezone: str
+    created_at: datetime
+    status: ReminderStatus
+    fired_at: datetime | None = None
+    fired_thread_id: UUID | None = None
+    fired_turn_id: UUID | None = None
+    failure_reason: str | None = None
+    #: How its turn closed, read from the turn's events. None until it closes.
+    outcome: ReminderTurnOutcome | None = None
+    completed_at: datetime | None = None
+
+
+class ReminderListResult(ContractModel):
+    #: The soonest due first.
+    reminders: list[ReminderSummary]
 
 
 #: The sha256 hex of a config file's bytes on disk. A missing file hashes as empty bytes.

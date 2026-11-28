@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date
 from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
@@ -17,6 +17,8 @@ from kinby.contracts import (
     Origin,
     ProfileVersion,
     PromptVersion,
+    ReminderOrigin,
+    ReminderTrigger,
     RoutineTrigger,
     StepValue,
     SystemPrompt,
@@ -235,6 +237,17 @@ def render_wake(origin: Origin, message: str, payload: str | None = None) -> str
         return f"[Factory {origin.factory}, step {origin.step}]\n\n{message}"
     if isinstance(origin, HomeInstanceOrigin):
         return f"[Asked by the home instance, for the user]\n\n{message}"
+    if isinstance(origin, ReminderOrigin):
+        late = (
+            " It fires late: the instance was down when it came due."
+            if origin.trigger is ReminderTrigger.CATCH_UP
+            else ""
+        )
+        due = origin.scheduled_for.astimezone(UTC)
+        return (
+            f"[Reminder {origin.reminder_id}, due {due:%Y-%m-%d %H:%M} UTC]\n"
+            f"Act on it now.{late} Call notify if the user should hear about it.\n\n{message}"
+        )
     restriction = "You must not create, list, or change routines unless explicitly instructed."
     if origin.trigger is RoutineTrigger.SIGNAL:
         rendered = f"[Routine: {origin.name}, woken by a signal]\n{restriction}\n\n{message}"

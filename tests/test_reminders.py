@@ -1,0 +1,537 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from kinby.contracts import (
+    ErrorCode,
+    ErrorEnvelope,
+    ReminderCreateCommand,
+    ReminderDelay,
+    ReminderListResult,
+    ReminderOrigin,
+    ReminderStatus,
+    ReminderSummary,
+    ReminderTrigger,
+    ReminderTurnOutcome,
+    Scope,
+    ThreadListResult,
+    TurnCompleted,
+    TurnStarted,
+)
+from kinby.core.budgets import DailyCost
+from kinby.core.dispatcher import ScheduledTurnConfig, TurnConfig, build_dispatcher
+from kinby.core.events import EventLog
+from kinby.core.prompt import render_wake
+from kinby.core.reminders import ReminderStore
+from kinby.core.scheduler import SchedulerConfig
+from kinby.instance import Budgets, Instance, load_instance
+from tests.helpers import every_event, fixed_permission_ceiling, fixed_turn_preparation
+from tests.test_routines import instance_at
+from tests.test_scheduler import FakeClock, ScriptedRunner, call, runtime
+
+NOW = datetime(2026, 11, 28, 9, tzinfo=UTC)
+
+
+def in_zone(path: Path, zone: str) -> Instance:
+    instance_at(path)
+    with (path / "kinby.toml").open("a") as manifest:
+        manifest.write(f'[routines]\ntimezone = "{zone}"\n')
+    return load_instance(path)
+
+
+async def created(dispatcher, **payload) -> ReminderSummary:
+    reminder = await call(dispatcher, "reminder.create", prompt="Check the deploy.", **payload)
+    assert isinstance(reminder, ReminderSummary), reminder
+    return reminder
+
+
+async def refused(dispatcher, method, **payload) -> str:
+    error = await call(dispatcher, method, **payload)
+    assert isinstance(error, ErrorEnvelope), error
+    assert error.code is ErrorCode.INVALID_ARGUMENT
+    return error.message
+
+
+async def listed(dispatcher, **payload) -> list[ReminderSummary]:
+    result = await call(dispatcher, "reminder.list", **payload)
+    assert isinstance(result, ReminderListResult), result
+    return result.reminders
+
+
+def reminder_turns(instance: Instance) -> list[TurnStarted]:
+    return [
+        event.payload
+        for event in every_event(EventLog(instance.manifest.state_dir))
+        if isinstance(event.payload, TurnStarted)
+        and isinstance(event.payload.origin, ReminderOrigin)
+    ]
+
+
+@pytest.mark.parametrize(
+    "delay,due",
+    [
+        ("30m", NOW + timedelta(minutes=30)),
+        ("2h", NOW + timedelta(hours=2)),
+        ("1h30m", NOW + timedelta(hours=1, minutes=30)),
+        ("2d", NOW + timedelta(days=2)),
+        ("45s", NOW + timedelta(seconds=45)),
+    ],
+)
+def test_a_delay_comes_due_after_it_on_the_instance_clock(
+    tmp_path: Path, delay: str, due: datetime
+) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(instance_at(tmp_path), FakeClock(NOW))
+
+        reminder = await created(dispatcher, delay=delay, title="Deploy")
+
+        assert reminder.due_at == due
+        assert reminder.status is ReminderStatus.PENDING
+        assert reminder.timezone == "UTC"
+        assert reminder.title == "Deploy"
+        assert reminder.created_at == NOW
+        assert await listed(dispatcher) == [reminder]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("delay", ["", "90", "0m", "1x", "m30", "-5m", "1h 30m"])
+def test_a_delay_that_is_no_positive_duration_is_refused(tmp_path: Path, delay: str) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(instance_at(tmp_path), FakeClock(NOW))
+
+        await refused(dispatcher, "reminder.create", prompt="Check.", delay=delay)
+
+        assert await listed(dispatcher) == []
+
+    asyncio.run(scenario())
+
+
+def test_an_at_with_an_offset_converts_to_utc(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(in_zone(tmp_path, "Europe/Madrid"), FakeClock(NOW))
+
+        reminder = await created(dispatcher, at="2026-11-29T13:30:00-05:00")
+
+        assert reminder.due_at == datetime(2026, 11, 29, 18, 30, tzinfo=UTC)
+        assert reminder.timezone == "Europe/Madrid"
+
+    asyncio.run(scenario())
+
+
+def test_a_local_at_reads_in_the_instance_time_zone_or_the_one_given(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(in_zone(tmp_path, "Europe/Madrid"), FakeClock(NOW))
+
+        in_madrid = await created(dispatcher, at="2026-11-29T13:30")
+        in_new_york = await created(dispatcher, at="2026-11-29T13:30", timezone="America/New_York")
+
+        assert in_madrid.due_at == datetime(2026, 11, 29, 12, 30, tzinfo=UTC)
+        assert in_madrid.local_due_at.isoformat() == "2026-11-29T13:30:00+01:00"
+        assert in_new_york.due_at == datetime(2026, 11, 29, 18, 30, tzinfo=UTC)
+        assert in_new_york.timezone == "America/New_York"
+        assert in_new_york.local_due_at.isoformat() == "2026-11-29T13:30:00-05:00"
+
+    asyncio.run(scenario())
+
+
+def test_an_unknown_time_zone_is_refused(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(instance_at(tmp_path), FakeClock(NOW))
+
+        message = await refused(
+            dispatcher,
+            "reminder.create",
+            prompt="Check.",
+            at="2026-11-29T13:30",
+            timezone="Mars/Olympus",
+        )
+
+        assert "Mars/Olympus" in message
+
+    asyncio.run(scenario())
+
+
+def test_a_local_time_the_clocks_skip_is_refused_naming_the_gap(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(in_zone(tmp_path, "Europe/Madrid"), FakeClock(NOW))
+
+        message = await refused(
+            dispatcher, "reminder.create", prompt="Check.", at="2027-03-28T02:30"
+        )
+
+        assert "2027-03-28 02:30" in message
+        assert "from 02:00 to 03:00" in message
+        assert "01:59" in message
+        assert "03:00" in message
+        assert await listed(dispatcher) == []
+
+    asyncio.run(scenario())
+
+
+def test_a_local_time_the_clocks_repeat_takes_its_first_occurrence(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(in_zone(tmp_path, "Europe/Madrid"), FakeClock(NOW))
+
+        reminder = await created(dispatcher, at="2027-10-31T02:30")
+
+        assert reminder.due_at == datetime(2027, 10, 31, 0, 30, tzinfo=UTC)
+        assert reminder.local_due_at.isoformat() == "2027-10-31T02:30:00+02:00"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("at", ["2026-11-28T10:00", "2026-11-28T09:59", "2026-11-28T08:00:00Z"])
+def test_a_time_not_after_the_clock_is_refused_with_the_local_time(tmp_path: Path, at: str) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(in_zone(tmp_path, "Europe/Madrid"), FakeClock(NOW))
+
+        message = await refused(dispatcher, "reminder.create", prompt="Check.", at=at)
+
+        assert "2026-11-28 10:00 CET" in message
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "times", [{}, {"delay": "5m", "at": "2026-11-29T13:30"}], ids=["neither", "both"]
+)
+def test_a_reminder_takes_one_of_delay_or_at(tmp_path: Path, times: dict[str, str]) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(instance_at(tmp_path), FakeClock(NOW))
+
+        await refused(dispatcher, "reminder.create", prompt="Check.", **times)
+
+    asyncio.run(scenario())
+
+
+def test_a_pending_reminder_is_rescheduled_or_edited_alone(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        dispatcher = runtime(in_zone(tmp_path, "Europe/Madrid"), clock)
+        reminder = await created(dispatcher, delay="1h")
+        clock.now = NOW + timedelta(minutes=10)
+
+        moved = await call(dispatcher, "reminder.update", id=reminder.id, delay="2h")
+        edited = await call(
+            dispatcher, "reminder.update", id=reminder.id, prompt="Ask Ana.", title="Ana"
+        )
+        zoned = await call(
+            dispatcher,
+            "reminder.update",
+            id=reminder.id,
+            at="2026-11-29T13:30",
+            timezone="America/New_York",
+        )
+
+        assert isinstance(moved, ReminderSummary)
+        assert moved.due_at == NOW + timedelta(hours=2, minutes=10)
+        assert moved.prompt == "Check the deploy."
+        assert isinstance(edited, ReminderSummary)
+        assert edited.due_at == moved.due_at
+        assert (edited.prompt, edited.title) == ("Ask Ana.", "Ana")
+        assert isinstance(zoned, ReminderSummary)
+        assert zoned.due_at == datetime(2026, 11, 29, 18, 30, tzinfo=UTC)
+        assert zoned.timezone == "America/New_York"
+        assert await listed(dispatcher) == [zoned]
+
+    asyncio.run(scenario())
+
+
+def test_an_update_refuses_both_times_or_a_time_zone_alone(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(instance_at(tmp_path), FakeClock(NOW))
+        reminder = await created(dispatcher, delay="1h")
+
+        await refused(
+            dispatcher, "reminder.update", id=reminder.id, delay="2h", at="2026-11-29T13:30"
+        )
+        await refused(dispatcher, "reminder.update", id=reminder.id, timezone="Europe/Madrid")
+
+    asyncio.run(scenario())
+
+
+def test_a_cancelled_reminder_never_fires_and_is_closed_to_changes(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        dispatcher = runtime(instance, clock)
+        reminder = await created(dispatcher, delay="5m")
+
+        cancelled = await call(dispatcher, "reminder.cancel", id=reminder.id)
+        clock.now = NOW + timedelta(hours=1)
+        await dispatcher.scheduler.tick()
+
+        assert isinstance(cancelled, ReminderSummary)
+        assert cancelled.status is ReminderStatus.CANCELLED
+        assert reminder_turns(instance) == []
+        assert await listed(dispatcher) == []
+        assert await listed(dispatcher, closed=True) == [cancelled]
+        assert "cancelled" in await refused(dispatcher, "reminder.cancel", id=reminder.id)
+        assert "cancelled" in await refused(
+            dispatcher, "reminder.update", id=reminder.id, prompt="Again."
+        )
+
+    asyncio.run(scenario())
+
+
+def test_a_reminder_not_found_is_named(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(instance_at(tmp_path), FakeClock(NOW))
+        missing = uuid4()
+
+        error = await call(dispatcher, "reminder.cancel", id=missing)
+
+        assert isinstance(error, ErrorEnvelope)
+        assert error.code is ErrorCode.NOT_FOUND
+        assert str(missing) in error.message
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "method,payload,scope",
+    [
+        ("reminder.list", {}, Scope.INSTANCE_READ),
+        ("reminder.create", {"prompt": "Check.", "delay": "5m"}, Scope.INSTANCE_ADMIN),
+        ("reminder.update", {"id": str(uuid4()), "prompt": "Check."}, Scope.INSTANCE_ADMIN),
+        ("reminder.cancel", {"id": str(uuid4())}, Scope.INSTANCE_ADMIN),
+    ],
+)
+def test_reminder_methods_need_their_scope(
+    tmp_path: Path, method: str, payload: dict[str, str], scope: Scope
+) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(instance_at(tmp_path), FakeClock(NOW))
+
+        denied = await dispatcher.dispatch(method, payload, set(Scope) - {scope})
+
+        assert isinstance(denied, ErrorEnvelope)
+        assert denied.code is ErrorCode.PERMISSION_DENIED
+
+    asyncio.run(scenario())
+
+
+def test_a_due_reminder_fires_once_in_a_fresh_thread_the_sidebar_shows(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        dispatcher = runtime(instance, clock)
+        reminder = await created(dispatcher, delay="30m", title="Deploy")
+
+        clock.now = NOW + timedelta(minutes=29)
+        await dispatcher.scheduler.tick()
+        assert reminder_turns(instance) == []
+
+        clock.now = NOW + timedelta(minutes=30)
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+
+        [started] = reminder_turns(instance)
+        assert started.message == "Check the deploy."
+        assert started.origin == ReminderOrigin(
+            reminder_id=reminder.id,
+            scheduled_for=reminder.due_at,
+            trigger=ReminderTrigger.SCHEDULED,
+        )
+        [fired] = await listed(dispatcher, closed=True)
+        assert fired.status is ReminderStatus.FIRED
+        assert fired.fired_at == clock.now
+        assert fired.outcome is ReminderTurnOutcome.COMPLETED
+        assert fired.completed_at == clock.now
+        sidebar = await call(dispatcher, "thread.list", filter="sidebar")
+        assert isinstance(sidebar, ThreadListResult)
+        assert [(thread.id, thread.title) for thread in sidebar.threads] == [
+            (fired.fired_thread_id, "Deploy")
+        ]
+        assert fired.fired_turn_id is not None
+        closing = EventLog(instance.manifest.state_dir).turn_events(fired.fired_turn_id)[-1]
+        assert isinstance(closing.payload, TurnCompleted)
+
+    asyncio.run(scenario())
+
+
+def test_an_archived_reminder_thread_leaves_the_sidebar(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        dispatcher = runtime(instance_at(tmp_path), clock)
+        await created(dispatcher, delay="1m")
+        clock.now = NOW + timedelta(minutes=1)
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+        [fired] = await listed(dispatcher, closed=True)
+
+        await call(dispatcher, "thread.archive", thread_id=fired.fired_thread_id)
+
+        sidebar = await call(dispatcher, "thread.list", filter="sidebar")
+        assert isinstance(sidebar, ThreadListResult)
+        assert sidebar.threads == []
+
+    asyncio.run(scenario())
+
+
+def test_a_reminder_fires_into_its_thread_in_that_threads_mode(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        dispatcher = runtime(instance, clock)
+        thread = await call(dispatcher, "thread.create", title="Deploys")
+        await call(dispatcher, "thread.mode.set", thread_id=thread.id, mode="read-only")
+        store = ReminderStore(instance.manifest.state_dir, EventLog(instance.manifest.state_dir))
+        store.create(
+            ReminderCreateCommand(prompt="Check the deploy.", delay=ReminderDelay("5m")),
+            zone=instance.manifest.routines.timezone,
+            now=NOW,
+            thread_id=thread.id,
+        )
+
+        clock.now = NOW + timedelta(minutes=5)
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+
+        [started] = reminder_turns(instance)
+        assert started.permission_mode == "read-only"
+        [fired] = await listed(dispatcher, closed=True)
+        assert fired.fired_thread_id == thread.id
+        threads = await call(dispatcher, "thread.list", filter="all")
+        assert [listed_thread.id for listed_thread in threads.threads] == [thread.id]
+
+    asyncio.run(scenario())
+
+
+def test_an_overdue_reminder_catches_up_once_after_a_restart(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        reminder = await created(runtime(instance, clock), delay="10m")
+
+        clock.now = NOW + timedelta(hours=3)
+        restarted = runtime(instance, clock)
+        await restarted.scheduler.tick()
+        await restarted.scheduler.tick()
+        await restarted.scheduler.drain()
+        again = runtime(instance, clock)
+        await again.scheduler.tick()
+        await again.scheduler.drain()
+
+        [started] = reminder_turns(instance)
+        assert started.origin == ReminderOrigin(
+            reminder_id=reminder.id,
+            scheduled_for=NOW + timedelta(minutes=10),
+            trigger=ReminderTrigger.CATCH_UP,
+        )
+        [fired] = await listed(again, closed=True)
+        assert fired.outcome is ReminderTurnOutcome.COMPLETED
+
+    asyncio.run(scenario())
+
+
+def test_due_reminders_fire_oldest_first_one_per_pass(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        dispatcher = runtime(instance, clock)
+        later = await created(dispatcher, delay="20m", title="Later")
+        sooner = await created(dispatcher, delay="10m", title="Sooner")
+
+        clock.now = NOW + timedelta(hours=1)
+        await dispatcher.scheduler.tick()
+        first = [
+            started.origin.reminder_id
+            for started in reminder_turns(instance)
+            if isinstance(started.origin, ReminderOrigin)
+        ]
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+
+        assert first == [sooner.id]
+        assert [
+            started.origin.reminder_id
+            for started in reminder_turns(instance)
+            if isinstance(started.origin, ReminderOrigin)
+        ] == [
+            sooner.id,
+            later.id,
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_a_reminder_the_contract_creates_wakes_the_scheduler(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        dispatcher = runtime(instance, clock)
+        dispatcher.scheduler.start()
+        await asyncio.sleep(0)
+
+        await created(dispatcher, delay="1m")
+        clock.now = NOW + timedelta(minutes=1)
+        async with asyncio.timeout(3):
+            while not reminder_turns(instance):
+                await asyncio.sleep(0)
+        await dispatcher.scheduler.stop()
+        await dispatcher.scheduler.drain()
+
+        [fired] = await listed(dispatcher, closed=True)
+        assert fired.status is ReminderStatus.FIRED
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("trigger", list(ReminderTrigger))
+def test_a_reminder_wakes_with_its_due_time_and_says_when_it_fires_late(
+    trigger: ReminderTrigger,
+) -> None:
+    origin = ReminderOrigin(reminder_id=uuid4(), scheduled_for=NOW, trigger=trigger)
+
+    wake = render_wake(origin, "Check the deploy.")
+
+    assert "2026-11-28 09:00 UTC" in wake
+    assert "notify" in wake
+    assert wake.endswith("\n\nCheck the deploy.")
+    assert ("late" in wake) is (trigger is ReminderTrigger.CATCH_UP)
+
+
+def test_a_reminder_the_daily_budget_refuses_fails_rather_than_firing_late(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        dispatcher = build_dispatcher(
+            instance.manifest.state_dir,
+            event_log=EventLog(instance.manifest.state_dir, clock=clock),
+            turns=ScheduledTurnConfig(
+                TurnConfig(
+                    partial(
+                        fixed_turn_preparation,
+                        budgets=Budgets(usd_per_day=1),
+                        daily_cost=DailyCost(usd=2),
+                    ),
+                    fixed_permission_ceiling,
+                    ScriptedRunner(),
+                ),
+                SchedulerConfig(instance, clock),
+            ),
+        )
+        await created(dispatcher, delay="5m")
+
+        clock.now = NOW + timedelta(minutes=5)
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.tick()
+
+        [failed] = await listed(dispatcher, closed=True)
+        assert failed.status is ReminderStatus.FAILED
+        assert failed.failure_reason is not None
+        assert "budget" in failed.failure_reason
+        assert reminder_turns(instance) == []
+        thread_list = await call(dispatcher, "thread.list", filter="all")
+        assert thread_list.threads == []
+
+    asyncio.run(scenario())

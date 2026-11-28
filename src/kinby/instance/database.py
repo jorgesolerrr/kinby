@@ -1,5 +1,6 @@
 """The instance database: one SQLite file in the state directory that holds the instance's events,
-thread records, waiting deliveries, config changes and coding-session recalls (ADR 0116)."""
+thread records, waiting deliveries, reminders, config changes and coding-session recalls (ADR 0116,
+ADR 0136)."""
 
 import sqlite3
 import threading
@@ -40,6 +41,21 @@ CREATE TABLE IF NOT EXISTS threads (
     created_at TEXT NOT NULL,
     archived INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reminders (
+    id TEXT PRIMARY KEY,
+    prompt TEXT NOT NULL,
+    title TEXT,
+    target_thread_id TEXT,
+    due_at TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    fired_at TEXT,
+    fired_thread_id TEXT,
+    fired_turn_id TEXT,
+    failure_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS reminders_by_due ON reminders (status, due_at);
 CREATE TABLE IF NOT EXISTS config_changes (
     file TEXT NOT NULL,
     change TEXT NOT NULL
