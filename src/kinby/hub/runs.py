@@ -647,7 +647,7 @@ class FactoryRuns:
         if current is None:
             unfinishable = _unfinishable(held, factory.done_requires)
             if unfinishable is None:
-                self._move(run.run_id, FactoryRunStatus.DONE, None)
+                self._move(run.run_id, FactoryRunStatus.DONE, None, skipped_from=run.step)
                 return None
             self._publish(self._registry.begin_attempt(run.run_id, run.step))
             self._advance(
@@ -655,7 +655,9 @@ class FactoryRuns:
             )
             return None
         if current.id != run.step:
-            run = self._registry.move_run(run.run_id, FactoryRunStatus.QUEUED, current.id)
+            run = self._registry.move_run(
+                run.run_id, FactoryRunStatus.QUEUED, current.id, skipped_from=run.step
+            )
             self._publish(run)
         return run
 
@@ -958,7 +960,15 @@ class FactoryRuns:
             if last is not None and last[0] > at:
                 recorded.update((name, (at, value)) for name, value in last[1].items())
 
+        def rewind(step_id: StepId) -> None:
+            nonlocal last, retrying
+            start(step_id)
+            last, retrying = None, None
+
+        per_attempt, pending_skip = self._registry.run_skipped_from(run.run_id)
         for attempt in self._registry.attempts(run.run_id):
+            if (skipped := per_attempt.get((attempt.step, attempt.attempt))) is not None:
+                rewind(skipped)
             start(attempt.step)
             last, retrying = None, attempt.step
             index = order.get(attempt.step, -1)
@@ -967,6 +977,8 @@ class FactoryRuns:
                 last, retrying = (index, attempt.values), None
             elif _runs_again(factory, attempt):
                 recorded |= {name: (index, value) for name, value in attempt.values.items()}
+        if pending_skip is not None:
+            rewind(pending_skip)
         if starting is not None:
             start(starting)
         results = self._named_values(run, factory)
@@ -1278,7 +1290,14 @@ class FactoryRuns:
             self._report(factory, factory.needs_human, moved, result.summary)
         return moved
 
-    def _move(self, run_id: UUID, status: FactoryRunStatus, step: StepId | None) -> FactoryRun:
+    def _move(
+        self,
+        run_id: UUID,
+        status: FactoryRunStatus,
+        step: StepId | None,
+        *,
+        skipped_from: StepId | None = None,
+    ) -> FactoryRun:
         """Put the run in *status* at *step*, and tell the instance that handed it in when that
         stops it. A run that ends done or cancelled gets the factory's ended call, and a line's
         run then loses its folder, and the tree of its factory version goes once no other run
@@ -1286,7 +1305,9 @@ class FactoryRuns:
         run = self._existing(run_id)
         factory = self._file(run.factory, run.version)
         ended = factory.ended if factory is not None and status in _ENDS else None
-        moved = self._registry.move_run(run_id, status, step, ended_call=ended is not None)
+        moved = self._registry.move_run(
+            run_id, status, step, ended_call=ended is not None, skipped_from=skipped_from
+        )
         self._publish(moved)
         if status in _ENDS and ended is None:
             self._drop_folder(moved)

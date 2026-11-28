@@ -472,6 +472,9 @@ class HubRegistry:
                     # The factory version the run started on. Null for a run started before
                     # runs kept one, which reads the latest.
                     "version": "TEXT",
+                    # The earliest step skipped over by ``when`` since the run's last attempt,
+                    # so result invalidation keeps the skipped boundary.
+                    "skipped_from": "TEXT",
                 },
             )
             # A run that stopped before stops were recorded gets its latest stop as told, so its
@@ -517,6 +520,8 @@ class HubRegistry:
             self._add_columns(connection, "step_attempts", {"views": "TEXT NOT NULL DEFAULT '[]'"})
             # The factory version the attempt ran, its run's. Null when the run kept none.
             self._add_columns(connection, "step_attempts", {"version": "TEXT"})
+            # The earliest step skipped over by ``when`` on the way into this attempt.
+            self._add_columns(connection, "step_attempts", {"skipped_from": "TEXT"})
             # The factory role each instance picked, from before factories ran on workbenches.
             connection.execute("DROP TABLE IF EXISTS factory_members")
             # Null for a git skill added before the hub recorded the hash it landed with.
@@ -2140,6 +2145,7 @@ class HubRegistry:
         wakes_at: datetime | None = None,
         *,
         ended_call: bool = False,
+        skipped_from: StepId | None = None,
     ) -> FactoryRun:
         """Put the run in *status* at *step*, waking at *wakes_at* when it parks until then and
         owing the factory's ended call when *ended_call*.
@@ -2153,7 +2159,8 @@ class HubRegistry:
             connection.execute(
                 """
                 UPDATE factory_runs
-                SET status = ?, step = ?, wakes_at = ?, updated_at = ?, ended_call = ?
+                SET status = ?, step = ?, wakes_at = ?, updated_at = ?, ended_call = ?,
+                    skipped_from = COALESCE(skipped_from, ?)
                 WHERE id = ?
                 """,
                 (
@@ -2162,6 +2169,7 @@ class HubRegistry:
                     wakes_at.isoformat() if wakes_at is not None else None,
                     _now(),
                     int(ended_call),
+                    skipped_from,
                     str(run_id),
                 ),
             )
@@ -2314,6 +2322,27 @@ class HubRegistry:
             ).fetchone()
         return row[0] if row is not None else None
 
+    def run_skipped_from(
+        self, run_id: UUID
+    ) -> tuple[dict[tuple[StepId, int], StepId], StepId | None]:
+        """The earliest step skipped over by ``when`` before each attempt, and any still pending
+        on the run."""
+        with self._transaction() as connection:
+            rows = connection.execute(
+                """
+                SELECT step, attempt, skipped_from FROM step_attempts
+                WHERE run_id = ? AND skipped_from IS NOT NULL
+                ORDER BY rowid
+                """,
+                (str(run_id),),
+            ).fetchall()
+            pending = connection.execute(
+                "SELECT skipped_from FROM factory_runs WHERE id = ?", (str(run_id),)
+            ).fetchone()
+        return {(step, attempt): skipped for step, attempt, skipped in rows}, (
+            pending[0] if pending is not None else None
+        )
+
     def begin_attempt(
         self,
         run_id: UUID,
@@ -2331,17 +2360,24 @@ class HubRegistry:
             connection.execute(
                 """
                 INSERT INTO step_attempts (
-                    run_id, step, attempt, result_values, summary, version, started_at
+                    run_id, step, attempt, result_values, summary, version, skipped_from,
+                    started_at
                 )
                 SELECT ?, ?, COUNT(*) + 1, '{}', ?, (
                     SELECT version FROM factory_runs WHERE id = ?
+                ), (
+                    SELECT skipped_from FROM factory_runs WHERE id = ?
                 ), ? FROM step_attempts
                 WHERE run_id = ? AND step = ?
                 """,
-                (str(run_id), step, summary, str(run_id), now, str(run_id), step),
+                (str(run_id), step, summary, str(run_id), str(run_id), now, str(run_id), step),
             )
             connection.execute(
-                "UPDATE factory_runs SET status = ?, step = ?, updated_at = ? WHERE id = ?",
+                """
+                UPDATE factory_runs
+                SET status = ?, step = ?, skipped_from = NULL, updated_at = ?
+                WHERE id = ?
+                """,
                 (status.value, step, now, str(run_id)),
             )
         return self._existing_run(run_id)
@@ -2349,6 +2385,17 @@ class HubRegistry:
     def drop_attempt(self, run_id: UUID) -> FactoryRun:
         """Delete the run's open attempt, which is no attempt, and queue the run again."""
         with self._transaction() as connection:
+            connection.execute(
+                """
+                UPDATE factory_runs
+                SET skipped_from = COALESCE(
+                    skipped_from,
+                    (SELECT skipped_from FROM step_attempts WHERE run_id = ? AND ended_at IS NULL)
+                )
+                WHERE id = ?
+                """,
+                (str(run_id), str(run_id)),
+            )
             connection.execute(
                 "DELETE FROM step_attempts WHERE run_id = ? AND ended_at IS NULL", (str(run_id),)
             )
@@ -2966,8 +3013,8 @@ def _restart(
     retry or send-back."""
     connection.execute(
         """
-        UPDATE factory_runs SET status = ?, step = ?, version = ?, updated_at = ?,
-            restarted_after = (
+        UPDATE factory_runs SET status = ?, step = ?, version = ?, skipped_from = NULL,
+            updated_at = ?, restarted_after = (
                 SELECT COALESCE(MAX(rowid), 0) FROM step_attempts WHERE run_id = ?
             )
         WHERE id = ?

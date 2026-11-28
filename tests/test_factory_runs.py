@@ -2305,3 +2305,56 @@ steps:
         ]
 
     asyncio.run(scenario())
+
+
+def test_skipping_a_send_back_target_still_invalidates_its_earlier_results(tmp_path):
+    rework = """\
+name: checks
+requires: { image: coder }
+work_item: { issue: int }
+steps:
+  - id: classify
+    kind: code
+    call: classify
+    results: { do_impl: bool }
+  - id: implement
+    kind: command
+    when: do_impl
+    run: ["echo impl"]
+    results: { artifact: str }
+  - id: publish
+    kind: command
+    requires: [artifact]
+    run: ["echo publish"]
+  - id: review
+    kind: code
+    call: classify
+    results: { do_impl: bool }
+    outcomes: { retry: { back: implement, max: 2 }, done: done }
+"""
+    control = FakeControl()
+    control.step_results = [
+        StepResult(ending=StepEnding.CLEAN, values={"do_impl": True}),
+        StepResult(ending=StepEnding.CLEAN, values={"artifact": "v1"}),
+        StepResult(ending=StepEnding.CLEAN),
+        StepResult(ending=StepEnding.CLEAN, outcome="retry", values={"do_impl": False}),
+    ]
+    runtime = FakeRuntime()
+    hub = factory_hub(
+        tmp_path / "hub",
+        control,
+        runtime,
+        {"factory.yaml": rework, "tools/classify.py": WHEN_TOOLS},
+    )
+
+    async def scenario() -> None:
+        line = await started_line(hub, runtime)
+        run = await handed_in(hub, line, 7)
+        stopped = await settled(hub, run.run_id)
+
+        assert (stopped.run.status, stopped.run.step) == (FactoryRunStatus.NEEDS_HUMAN, "implement")
+        assert 'Step "publish" requires "artifact", which this step did not record.' in (
+            stopped.attempts[-1].summary
+        )
+
+    asyncio.run(scenario())
