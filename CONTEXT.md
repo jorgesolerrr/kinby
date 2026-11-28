@@ -182,7 +182,7 @@ The sort of service a **channel** talks to, such as Telegram, Discord or email. 
 
 ### Notification
 
-What kinby sends the user through its **channels** when something needs them or an **instance** decides to tell them. kinby sends one by itself when an **approval** waits, when a **factory run** parks on the user's approval at a **step**, or when a **routine notice**, an **instance notice**, or a factory run that **needs human** appears. An instance's **turn** sends one only when it chooses to, so a turn that sends none is silent. Every notification names the instance and where it came from, and links back to its **thread** or run: a **line**'s run opens on its own page, with its **step attempts** and what it waits on, and a run made before lines opens on the **library**. It can offer options to **reply** with.
+What kinby sends the user through its **channels** when something needs them or an **instance** decides to tell them. kinby sends one by itself when an **approval** waits, when a **factory run** parks on the user's approval at a **step**, or when a **routine notice**, an **instance notice**, a failed or refused **reminder**, or a factory run that **needs human** appears. An instance's **turn** sends one only when it chooses to, so a turn that sends none is silent. Every notification names the instance and where it came from, and links back to its **thread** or run: a **line**'s run opens on its own page, with its **step attempts** and what it waits on, and a run made before lines opens on the **library**. It can offer options to **reply** with.
 _Avoid_: message, alert, push
 
 ### Reply
@@ -682,7 +682,7 @@ The **tools** kinby supplies to every instance: read, write, edit, grep, glob, b
 
 ### Tool group
 
-A named set of **tools** switched together: each **MCP server** an **instance** picked, its **default tools**, its **memory tools**, its browser tools and its **authored tools**. A group that is off offers none of its tools. A group that is on gives its tools a default **tool state**.
+A named set of **tools** switched together: each **MCP server** an **instance** picked, its **default tools**, its **memory tools**, its browser tools, its reminder tools and its **authored tools**. A group that is off offers none of its tools. A group that is on gives its tools a default **tool state**.
 _Avoid_: tool set, namespace, profile, bundle
 
 ### Tool state
@@ -827,7 +827,7 @@ The **prompt section** that lists each available **skill** by name and descripti
 
 ### Environment block
 
-The last **prompt section**, containing the instance id, optional **persona name**, **workspace** path, main model, and date.
+The last **prompt section**, containing the instance id, optional **persona name**, **workspace** path, main model, date, and time zone.
 
 ### Wake
 
@@ -835,12 +835,17 @@ The start of a **turn** by anything other than the user typing. Every wake carri
 
 ### Origin
 
-What started a **turn**: the user, a **routine**, a **step** of a **factory run**, or the **home instance**. A routine turn also records its trigger: scheduled, manual, catch-up, or a **signal**'s delivery. A step's turn records its factory, run and step.
+What started a **turn**: the user, a **routine**, a **reminder**, a **step** of a **factory run**, or the **home instance**. A routine turn also records its trigger: scheduled, manual, catch-up, or a **signal**'s delivery. A reminder turn records its reminder id, due time, and trigger: scheduled or catch-up. A step's turn records its factory, run and step.
 
 ### Routine
 
 A **wake** an **instance** owns: a prompt, and optionally the instance's own **code step** that runs first. Started by a schedule, by a **delivery**, or by hand. Its runs go alongside the user's turns, never in their way. Lives as a directory in the instance; its file is the source of truth. It may name a **model choice** of its own; otherwise it uses the instance's main model, except **consolidation**, which defaults to the recap model.
 _Avoid_: cron job, automation, job
+
+### Reminder
+
+A one-shot **wake** scheduled for a single future instant. Unlike a **routine**, it is not a standing file. It fires at most once, catches up once after downtime, and never repeats. It wakes back into the **thread** where it was set, unarchiving it if archived and waiting while that thread is busy or parked, or opens a fresh thread that shows in the sidebar. It names no **channel**; its **turn** calls `notify` when the user should hear about it. Its tools are their own **tool group**, unasked on turns the user starts and gated as writes on other wakes. Switching the group off hides the tools from turns while pending reminders still fire.
+_Avoid_: one-shot routine, timer, alarm, scheduled job
 
 ### Code step
 
@@ -1053,11 +1058,11 @@ The **scheduler** result returned when the **receiver** records a **delivery**. 
 
 ### Scheduler
 
-The instance's coordinator of **routine** wakes, whether due by schedule or waiting as a **delivery**.
+The instance's coordinator of scheduled wakes: **routines** due by schedule, waiting **deliveries**, and due **reminders**.
 
 ### Firing
 
-One attempt to start a **routine** turn, whether scheduled, caught up after downtime, requested manually, or started by a **delivery**.
+One attempt to start a **routine** or **reminder** turn, whether scheduled, caught up after downtime, requested manually, or started by a **delivery**.
 
 ### Routine payload
 
