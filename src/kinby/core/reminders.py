@@ -220,13 +220,15 @@ def due_instant(when: ReminderDelay | datetime, zone: ZoneInfo, now: datetime) -
             due = _local(when, zone)
         else:
             due = when
+        # Read in the zone it shows in before it is stored, so every summary can show it.
+        local = due.astimezone(zone)
         if due <= now:
             raise ReminderRefused(
-                f"{due.astimezone(zone):%Y-%m-%d %H:%M %Z} is not after the current time, "
+                f"{local:%Y-%m-%d %H:%M %Z} is not after the current time, "
                 f"{now.astimezone(zone):%Y-%m-%d %H:%M %Z}."
             )
         return due.astimezone(UTC)
-    except OverflowError as exc:
+    except (OverflowError, ValueError) as exc:
         named = when.isoformat() if isinstance(when, datetime) else when
         raise ReminderRefused(f'"{named}" is past the times a reminder can come due at.') from exc
 

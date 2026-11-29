@@ -548,6 +548,9 @@ def test_a_reminder_the_daily_budget_refuses_fails_rather_than_firing_late(
         ({"delay": "9999999999d"}, "9999999999d"),
         ({"at": "9999-12-31T23:59", "timezone": "America/New_York"}, "9999-12-31T23:59"),
         ({"at": "0001-01-01T00:00", "timezone": "Asia/Tokyo"}, "0001-01-01T00:00"),
+        ({"at": "9999-12-31T23:30:00Z", "timezone": "Asia/Tokyo"}, "9999-12-31T23:30:00+00:00"),
+        ({"delay": "2912111d14h30m", "timezone": "Europe/Madrid"}, "2912111d14h30m"),
+        pytest.param({"delay": f"{'1' * 5000}s"}, f"{'1' * 5000}s", id="past-int-digits"),
     ],
 )
 def test_a_time_out_of_range_is_refused_naming_it(
@@ -661,5 +664,20 @@ def test_a_reminder_turn_parked_on_an_approval_resumes_once_answered(tmp_path: P
         closed = await next_stop(dispatcher, fired.fired_thread_id, parked.sequence)
 
         assert isinstance(closed.payload, TurnCompleted), closed.payload
+
+    asyncio.run(scenario())
+
+
+def test_an_update_to_a_time_its_zone_cannot_show_is_refused(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(in_zone(tmp_path, "Europe/Madrid"), FakeClock(NOW))
+        reminder = await created(dispatcher, delay="1h")
+
+        message = await refused(
+            dispatcher, "reminder.update", id=reminder.id, at="9999-12-31T23:30:00Z"
+        )
+
+        assert "9999-12-31T23:30:00+00:00" in message
+        assert await listed(dispatcher) == [reminder]
 
     asyncio.run(scenario())
