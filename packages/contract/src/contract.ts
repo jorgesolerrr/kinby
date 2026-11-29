@@ -117,7 +117,7 @@ export type ToolName = string;
  * A tool group kinby ships, whose states the manifest holds (ADR 0129). Each MCP server an
  * instance picks is a tool group too.
  */
-export type BuiltInToolGroup = "defaults" | "memory" | "browser" | "authored";
+export type BuiltInToolGroup = "defaults" | "memory" | "browser" | "authored" | "reminders";
 /**
  * Where a tool's state came from.
  */

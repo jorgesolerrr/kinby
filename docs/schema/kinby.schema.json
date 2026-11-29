@@ -6,7 +6,8 @@
         "defaults",
         "memory",
         "browser",
-        "authored"
+        "authored",
+        "reminders"
       ],
       "title": "BuiltInToolGroup",
       "type": "string"
@@ -324,6 +325,11 @@
           "title": "Memory",
           "type": "boolean"
         },
+        "reminders": {
+          "default": true,
+          "title": "Reminders",
+          "type": "boolean"
+        },
         "search": {
           "$ref": "#/$defs/SearchBackend",
           "default": "brave"
@@ -528,6 +534,7 @@
         "default_states": {},
         "defaults": true,
         "memory": true,
+        "reminders": true,
         "search": "brave",
         "states": {}
       }

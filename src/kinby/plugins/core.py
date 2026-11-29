@@ -23,14 +23,17 @@ from kinby.plugins.tool_search import SearchableGroup
 from kinby.plugins.tools import Tool
 from kinby.plugins.views import view_tools
 
-#: Where the memory tools are defined. They are built per turn, so their source tells them apart.
+#: Where the memory tools and the reminder tools are defined. They are built per turn, so their
+#: source tells them apart.
 _MEMORY_SOURCE = Path(memory_tools.__code__.co_filename).resolve()
+_REMINDERS_SOURCE = Path(reminder_tools.__code__.co_filename).resolve()
 #: What the system prompt calls each built-in group, and says of it.
 _DESCRIBED = {
     BuiltInToolGroup.DEFAULTS: ("default tools", "Files, the shell and the web."),
     BuiltInToolGroup.MEMORY: ("memory tools", "Search, read and change what you remember."),
     BuiltInToolGroup.BROWSER: ("browser tools", "Drive a web browser."),
     BuiltInToolGroup.AUTHORED: ("authored tools", "The tools written for this instance."),
+    BuiltInToolGroup.REMINDERS: ("reminder tools", "Schedule one-shot wakes."),
 }
 
 
@@ -94,4 +97,6 @@ def _group(tool: Tool) -> BuiltInToolGroup | None:
         return BuiltInToolGroup.BROWSER
     if tool.source == _MEMORY_SOURCE:
         return BuiltInToolGroup.MEMORY
+    if tool.source == _REMINDERS_SOURCE:
+        return BuiltInToolGroup.REMINDERS
     return None

@@ -1,8 +1,9 @@
 """The built-in tool groups on an instance's turns: the default tools, the memory tools, the
-browser tools and the authored tools, each tool loaded, searchable or off (ADR 0129)."""
+browser tools, the authored tools and the reminder tools, each tool loaded, searchable or off
+(ADR 0129)."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,6 +16,8 @@ from kinby.contracts import (
     Event,
     Payload,
     PermissionMode,
+    ReminderStatus,
+    ReminderSummary,
     SystemPrompt,
     ToolResult,
     TurnFailed,
@@ -24,9 +27,14 @@ from kinby.core.turns import ApprovalAnswer, ParkedTurn, PreparedTurnRequest, Tu
 from kinby.instance import Instance, load_instance
 from kinby.plugins.listed_tools import authored_tools_listed
 from tests.test_authored_tools import expose, offline_uv  # noqa: F401
+from tests.test_gate import ScriptedModel
 from tests.test_instance_code import model_turn, scripted
 from tests.test_mcp_servers import result
-from tests.test_routines import RoutineModel, fire, routine_file
+from tests.test_reminder_tools import NOW, done, fire, runtime, stored
+from tests.test_reminders import listed, reminder_turns
+from tests.test_routines import RoutineModel, routine_file
+from tests.test_routines import fire as fire_routine
+from tests.test_scheduler import FakeClock
 
 
 def instance_with(path: Path, tools: str = "", *, browser: bool = True) -> Instance:
@@ -50,7 +58,7 @@ def reachable(instance: Instance, tool: str) -> bool:
     """Whether a routine's code step finds *tool*, which a turn's search set holds too. The call
     itself may fail."""
     routine_file(instance, f"description: Run\nmode: full-access\nrun: {tool}\narguments: {{}}")
-    ended = asyncio.run(fire(instance, RoutineModel(), seconds=60))[-1].payload
+    ended = asyncio.run(fire_routine(instance, RoutineModel(), seconds=60))[-1].payload
     return not (
         isinstance(ended, TurnFailed)
         and ended.code is ErrorCode.NOT_FOUND
@@ -62,7 +70,18 @@ def test_a_manifest_that_changes_nothing_loads_every_group(tmp_path: Path) -> No
     instance = instance_with(tmp_path)
     expose(instance)
 
-    assert {"bash", "read", "memory_search", "remember", "browser_open", "echo"} <= sent(instance)
+    assert {
+        "bash",
+        "read",
+        "memory_search",
+        "remember",
+        "browser_open",
+        "echo",
+        "reminder_list",
+        "reminder_create",
+        "reminder_update",
+        "reminder_cancel",
+    } <= sent(instance)
 
 
 @pytest.mark.parametrize(
@@ -72,6 +91,7 @@ def test_a_manifest_that_changes_nothing_loads_every_group(tmp_path: Path) -> No
         ("memory", "memory_search"),
         ("browser", "browser_profiles"),
         ("authored", "echo"),
+        ("reminders", "reminder_create"),
     ],
 )
 def test_a_searchable_group_is_not_sent_and_its_tools_are_in_the_search_set(
@@ -90,6 +110,7 @@ def test_a_searchable_group_is_not_sent_and_its_tools_are_in_the_search_set(
         ("defaults = false", "glob"),
         ("memory = false", "memory_search"),
         ("authored = false", "echo"),
+        ("reminders = false", "reminder_create"),
     ],
 )
 def test_a_group_switched_off_offers_none_of_its_tools(
@@ -136,6 +157,41 @@ def test_a_tool_with_its_own_state_beats_its_groups_default(tmp_path: Path) -> N
     assert not {"memory_search", "memory_open", "forget"} & offered
     assert reachable(instance, "memory_search")
     assert not reachable(instance, "forget")
+
+
+def test_a_reminder_tool_with_its_own_state_beats_the_groups_default(tmp_path: Path) -> None:
+    instance = instance_with(
+        tmp_path,
+        'default_states = { reminders = "searchable" }\n'
+        'states = { reminder_list = "loaded", reminder_cancel = "off" }',
+    )
+
+    offered = sent(instance)
+
+    assert "reminder_list" in offered
+    assert not {"reminder_create", "reminder_update", "reminder_cancel"} & offered
+    assert reachable(instance, "reminder_update")
+    assert not reachable(instance, "reminder_cancel")
+
+
+def test_a_pending_reminder_fires_on_schedule_with_the_reminder_tools_off(
+    tmp_path: Path,
+) -> None:
+    instance = instance_with(tmp_path, "reminders = false")
+    reminder_id = stored(instance)
+    clock = FakeClock(NOW)
+    dispatcher = runtime(instance, ScriptedModel([done()]), clock)
+
+    async def scenario() -> list[ReminderSummary]:
+        pending = await listed(dispatcher)
+        await fire(dispatcher, clock, timedelta(hours=1))
+        return pending + await listed(dispatcher, closed=True)
+
+    pending, fired = asyncio.run(scenario())
+
+    assert (pending.id, pending.status) == (reminder_id, ReminderStatus.PENDING)
+    assert (fired.id, fired.status) == (reminder_id, ReminderStatus.FIRED)
+    assert len(reminder_turns(instance)) == 1
 
 
 def test_a_manifest_that_switched_default_tools_off_keeps_them_off(tmp_path: Path) -> None:

@@ -47,6 +47,7 @@ const GROUPS: Record<BuiltInToolGroup, string> = {
   memory: "Memory tools",
   browser: "Browser tools",
   authored: "Authored tools",
+  reminders: "Reminder tools",
 }
 
 const STATES: Record<ToolState, string> = {

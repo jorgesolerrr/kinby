@@ -133,11 +133,12 @@ class RawTools(_Section):
     """The `[tools]` table. Each built-in tool group is on and loaded unless it changes that
     (ADR 0129)."""
 
-    #: The switches of the default tools, the memory tools and the authored tools. The browser
-    #: tools' switch is the manifest's `browser`.
+    #: The switches of the default tools, the memory tools, the authored tools and the reminder
+    #: tools. The browser tools' switch is the manifest's `browser`.
     defaults: bool = True
     memory: bool = True
     authored: bool = True
+    reminders: bool = True
     #: The state of each built-in group's tools that have none of their own, by group.
     default_states: dict[Annotated[BuiltInToolGroup, Strict(strict=False)], _State] = {}
     #: The built-in tools with a state of their own, by name.
@@ -249,6 +250,7 @@ def _switches(raw: RawManifest) -> dict[BuiltInToolGroup, bool]:
         BuiltInToolGroup.MEMORY: tools.memory,
         BuiltInToolGroup.BROWSER: raw.browser,
         BuiltInToolGroup.AUTHORED: tools.authored,
+        BuiltInToolGroup.REMINDERS: tools.reminders,
     }
 
 

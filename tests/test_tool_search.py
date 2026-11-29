@@ -305,7 +305,9 @@ def test_the_takeover_still_asks_through_its_own_request(tmp_path: Path) -> None
 def test_the_system_prompt_lists_each_searchable_group_with_its_count_and_line(
     tmp_path: Path,
 ) -> None:
-    instance = instance_with(tmp_path, 'default_states = { memory = "searchable" }')
+    instance = instance_with(
+        tmp_path, 'default_states = { memory = "searchable", reminders = "searchable" }'
+    )
     pick(instance, echo=echo("look", default_state=ToolState.SEARCHABLE))
     model = scripted([])
 
@@ -314,6 +316,7 @@ def test_the_system_prompt_lists_each_searchable_group_with_its_count_and_line(
     system = str(model.sent[0][0].content)
     assert "- MCP server echo (4 tools): Repeats and posts lines of text." in system
     assert "- memory tools (" in system
+    assert "- reminder tools (4 tools): Schedule one-shot wakes." in system
     assert "default tools" not in system
 
 
