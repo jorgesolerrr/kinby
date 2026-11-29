@@ -12,6 +12,7 @@ from kinby.contracts import (
     ErrorEnvelope,
     Event,
     ModePinned,
+    NotificationRaised,
     PermissionMode,
     ReminderCreateCommand,
     ReminderDelay,
@@ -21,6 +22,8 @@ from kinby.contracts import (
     ReminderSummary,
     ReminderTrigger,
     ReminderTurnOutcome,
+    RoutineName,
+    RoutineTrigger,
     Scope,
     TakeoverRequested,
     ThreadListResult,
@@ -34,14 +37,14 @@ from kinby.core.errors import CodeStepFailed
 from kinby.core.events import EventLog
 from kinby.core.prompt import render_wake
 from kinby.core.reminders import ReminderStore
-from kinby.core.scheduler import SchedulerConfig
+from kinby.core.scheduler import Delivery, SchedulerConfig
 from kinby.core.turn_metrics import UnpricedModel
 from kinby.core.turns import ParkedTurn
 from kinby.instance import Budgets, Instance, load_instance
 from tests.helpers import every_event, fixed_permission_ceiling, fixed_turn_preparation
 from tests.test_notify import recording_hub
 from tests.test_routine_grants import CallingModel, answer, news_instance, next_stop
-from tests.test_routines import instance_at, signal_runtime
+from tests.test_routines import instance_at, routine_file, signal_runtime
 from tests.test_scheduler import FakeClock, ScriptedRunner, call, events_for, runtime
 
 NOW = datetime(2026, 11, 28, 9, tzinfo=UTC)
@@ -894,5 +897,83 @@ def test_an_update_to_a_time_its_zone_cannot_show_is_refused(tmp_path: Path) -> 
 
         assert "9999-12-31T23:30:00+00:00" in message
         assert await listed(dispatcher) == [reminder]
+
+    asyncio.run(scenario())
+
+
+def notifications(instance: Instance) -> list[NotificationRaised]:
+    return [
+        event.payload
+        for event in every_event(EventLog(instance.manifest.state_dir))
+        if isinstance(event.payload, NotificationRaised)
+    ]
+
+
+def test_a_refused_reminder_without_a_hub_route_fails_with_no_notification(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        dispatcher = refusing_runtime(instance, clock, "budget")
+        await created(dispatcher, delay="5m", title="Deploy")
+
+        clock.now = NOW + timedelta(minutes=5)
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.tick()
+
+        [failed] = await listed(dispatcher, closed=True)
+        assert failed.status is ReminderStatus.FAILED
+        threads = await call(dispatcher, "thread.list", filter="all")
+        assert threads.threads == []
+        assert notifications(instance) == []
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_reminder_turn_without_a_hub_route_records_no_notification(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        dispatcher = runtime(instance, clock, FailingRunner())
+        await created(dispatcher, delay="5m")
+
+        clock.now = NOW + timedelta(minutes=5)
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+        await dispatcher.scheduler.tick()
+
+        [fired] = await listed(dispatcher, closed=True)
+        assert fired.outcome is ReminderTurnOutcome.FAILED
+        assert notifications(instance) == []
+
+    asyncio.run(scenario())
+
+
+def test_a_reminder_behind_a_delivery_the_budget_refuses_is_refused_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        async with recording_hub(monkeypatch) as hub:
+            clock = FakeClock(NOW)
+            instance = instance_at(tmp_path)
+            routine_file(instance, "description: Issues", name="issues")
+            dispatcher = refusing_runtime(instance, clock, "budget")
+            await dispatcher.scheduler.receive(
+                RoutineName("issues"),
+                Delivery(headers={}, content_type="text/plain", body="opened", received_at=NOW),
+                RoutineTrigger.SIGNAL,
+            )
+            await created(dispatcher, delay="5m", title="Deploy")
+
+            clock.now = NOW + timedelta(minutes=5)
+            await dispatcher.scheduler.tick()
+            await dispatcher.scheduler.tick()
+
+            [failed] = await listed(dispatcher, closed=True)
+            assert failed.status is ReminderStatus.FAILED
+            assert [raised.source for raised in hub.raised] == ["Deploy"]
 
     asyncio.run(scenario())
