@@ -6,7 +6,7 @@ the thread's older messages, and the newest turns whole, while the thread keeps 
 import asyncio
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Self
@@ -488,7 +488,6 @@ def test_the_daily_budget_counts_a_compaction_made_before_midnight_in_a_turn_clo
     tmp_path: Path,
 ) -> None:
     instance = with_manifest(instance_at(tmp_path), "[budgets]\nusd_per_day = 1\n")
-    today = date(2026, 11, 10)
     midnight = datetime(2026, 11, 10, tzinfo=UTC)
     thread_id, turn_id = uuid4(), uuid4()
 
@@ -514,7 +513,7 @@ def test_the_daily_budget_counts_a_compaction_made_before_midnight_in_a_turn_clo
             at(midnight + timedelta(minutes=1), TurnCompleted(input_tokens=0, output_tokens=0)),
         ],
     )
-    runner = LangGraphRunner(instance, event_log=log, today=lambda: today)
+    runner = LangGraphRunner(instance, event_log=log, clock=lambda: midnight)
 
     budget = runner.prepare_for_turn().daily_budget
 

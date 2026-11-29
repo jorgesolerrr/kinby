@@ -70,7 +70,8 @@ def evaluate(
     also ahead of any rule (ADR 0100). So do notify and a write of a view's data, unless a rule
     names the tool (ADR 0103, ADR 0108), and a write of a view's page on a turn the user
     *user_started*, which on any other turn falls to the rules below as any write does
-    (ADR 0131). A page write that keeps the *same_page* the view holds is a write of its data.
+    (ADR 0131), and so does a reminder write (ADR 0136). A page write that keeps the
+    *same_page* the view holds is a write of its data.
     A routine grant, when *granted*, allows the call ahead of the mode in every mode but
     read-only, so the ceiling still bounds it (ADR 0112). An authored tool is a write whatever
     it declares, unless the user *marked_read_only* it (ADR 0109). A tool that opens a URL is
@@ -97,6 +98,9 @@ def evaluate(
     if tool is not None and tool.page and user_started and call.name not in policy.tools:
         action = GateAction.DENY if mode is PermissionMode.READ_ONLY else GateAction.ALLOW
         return GateDecision(action, GateRule("view.page"))
+    if tool is not None and tool.reminder and user_started and call.name not in policy.tools:
+        action = GateAction.DENY if mode is PermissionMode.READ_ONLY else GateAction.ALLOW
+        return GateDecision(action, GateRule("reminder"))
     if (
         mode is not PermissionMode.READ_ONLY
         and call.name == "bash"

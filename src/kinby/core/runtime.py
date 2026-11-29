@@ -99,7 +99,9 @@ async def boot_instance(
         if parked_on(event_log.turn_events(event.turn_id)) is not None
     }
     sweep_outputs(instance.manifest.state_dir, parked)
-    turns = await turn_config(instance, event_log=event_log, model_override=model_override)
+    turns = await turn_config(
+        instance, event_log=event_log, model_override=model_override, clock=clock
+    )
     if turns.recap is not None:
         await turns.recap.catch_up()
     graph = GraphStore(instance.path)

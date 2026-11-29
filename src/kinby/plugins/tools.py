@@ -143,6 +143,9 @@ class Tool:
     #: and asks as any write does on another turn. A view_write that keeps the page the view
     #: holds is a data write (ADR 0131).
     page: bool = False
+    #: A reminder write, which runs unasked on a turn the user starts unless a rule names it,
+    #: and asks as any write does on another turn (ADR 0136).
+    reminder: bool = False
     #: An authored tool, a write whatever it declares until the user marks it read-only
     #: (ADR 0109).
     authored: bool = False

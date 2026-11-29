@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -314,7 +314,7 @@ def test_approved_remember_is_recalled_in_a_later_thread(tmp_path: Path) -> None
         runner = LangGraphRunner(
             instance,
             model_factory=lambda _: model,
-            today=lambda: learned_on,
+            clock=lambda: datetime.combine(learned_on, time(), UTC),
         )
         preparation = runner.prepare_for_turn()
         thread_id = uuid4()

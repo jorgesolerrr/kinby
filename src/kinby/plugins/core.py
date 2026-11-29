@@ -1,11 +1,11 @@
 """Assemble the core model tools for one instance, and tell each tool's state."""
 
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 
 from kinby.contracts import BuiltInToolGroup, ToolState
-from kinby.core.clock import utc_today
+from kinby.core.clock import utc_now
 from kinby.instance import Instance, Tools, ToolStates
 from kinby.memory import GraphStore, memory_tools
 from kinby.plugins import defaults
@@ -17,6 +17,7 @@ from kinby.plugins.intake import intake_tools
 from kinby.plugins.lines import line_tools
 from kinby.plugins.notify import notify_tools
 from kinby.plugins.registry import ToolSnapshot
+from kinby.plugins.reminders import reminder_tools
 from kinby.plugins.skills import Skill, skill_tool
 from kinby.plugins.tool_search import SearchableGroup
 from kinby.plugins.tools import Tool
@@ -37,17 +38,18 @@ def core_tools(
     instance: Instance,
     skills: Sequence[Skill],
     *,
-    today: Callable[[], date] = utc_today,
+    clock: Callable[[], datetime] = utc_now,
 ) -> tuple[Tool, ...]:
-    """Build the complete core tool set for one model turn."""
+    """Build the complete core tool set for one model turn, which reads the time from *clock*."""
     return (
         skill_tool(skills),
-        *memory_tools(GraphStore(instance.path), today=today),
+        *memory_tools(GraphStore(instance.path), today=lambda: clock().date()),
         *instance_tools(instance),
         *intake_tools(),
         *line_tools(),
         *notify_tools(),
         *view_tools(),
+        *reminder_tools(clock),
         *hub_tools(),
         *browser_tools(instance),
         *coding_run_tools(instance),

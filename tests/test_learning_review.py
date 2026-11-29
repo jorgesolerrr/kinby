@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Self
 from uuid import UUID, uuid4
@@ -223,7 +223,10 @@ def review(instance: Instance, model: ReviewingModel) -> list[Event]:
         log = EventLog(instance.manifest.state_dir)
         store = ThreadStore(instance.manifest.state_dir)
         runner = LangGraphRunner(
-            instance, event_log=log, model_factory=lambda _: model, today=lambda: _TODAY
+            instance,
+            event_log=log,
+            model_factory=lambda _: model,
+            clock=lambda: datetime.combine(_TODAY, time(), UTC),
         )
         turns = Turns(
             store, log, runner, runner.prepare_for_turn, runner.permission_ceiling, no_recap

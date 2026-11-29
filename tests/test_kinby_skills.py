@@ -347,9 +347,10 @@ def test_write_routine_teaches_installation_changes_and_recovery(tmp_path):
         "Delete is refused while deliveries are pending",
         "call `routine_set_enabled(name, true)`",
         "approved enable starts a fresh failure streak",
-        "One-shot reminders belong to #119",
+        "is a reminder, not a routine: make it with `reminder_create`",
         "Do not approximate a one-shot reminder with repeating cron",
     ):
         assert guidance in body
     assert "for the user to install" not in body
     assert "#61" not in body
+    assert "#119" not in body

@@ -1,7 +1,7 @@
 """Run one dreaming stage over a fixture instance, as the stage evals do."""
 
 from contextlib import aclosing
-from datetime import date
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 from kinby.cli.client import ContractClient
@@ -48,7 +48,10 @@ async def run_stage(
     instance = load_instance(instance_path)
     event_log = EventLog(instance.manifest.state_dir)
     runner = LangGraphRunner(
-        instance, event_log=event_log, model_factory=model_factory, today=lambda: today
+        instance,
+        event_log=event_log,
+        model_factory=model_factory,
+        clock=lambda: datetime.combine(today, time(), UTC),
     )
     dispatcher = build_dispatcher(
         instance.manifest.state_dir,
