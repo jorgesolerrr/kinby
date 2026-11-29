@@ -1,9 +1,11 @@
 import asyncio
 import logging
+import os
+import resource
 import shutil
 import subprocess
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -362,12 +364,17 @@ def test_a_cancelled_capture_kills_a_git_process_that_does_not_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class StalledProcess:
+        # No child of this process, so reaping it finds nothing to reap.
+        pid = os.getpid()
+        stdin = None
+
         def __init__(self) -> None:
             self.returncode: int | None = None
             self.started = asyncio.Event()
             self.killed = asyncio.Event()
+            self.stdout = self.stderr = self
 
-        async def communicate(self, stdin: bytes | None = None) -> tuple[bytes, bytes]:
+        async def read(self) -> bytes:
             self.started.set()
             await asyncio.Event().wait()
             raise AssertionError("the stalled process should be cancelled")
@@ -430,6 +437,77 @@ def test_a_capture_leaves_the_ref_where_plain_git_reads_it(tmp_path: Path) -> No
 
         assert _ref_tree(tmp_path, _BEFORE) == before
         assert _ref_tree(tmp_path, _AFTER) == after
+
+    asyncio.run(scenario())
+
+
+def test_a_capture_whose_git_exit_the_loop_never_reports_finishes_within_the_bound(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An fd closed while registered with the loop leaves its selector key behind. A pidfd that
+    takes its number is never watched, so asyncio never reports that git exited (#1567)."""
+
+    async def scenario() -> None:
+        from kinby.core import snapshots
+
+        monkeypatch.setattr(snapshots, "_GIT_SECONDS", 0.5)
+        store = await _opened(tmp_path)
+        loop = asyncio.get_running_loop()
+        # Far above the numbers git's pipes take, so only the pidfd lands on it.
+        stale = min(resource.getrlimit(resource.RLIMIT_NOFILE)[0], 1024) - 1
+        read, write = os.pipe()
+        os.dup2(read, stale)
+        loop.add_reader(stale, lambda: None)
+        for fd in (stale, read, write):
+            os.close(fd)
+        pidfd_open = os.pidfd_open
+        moved: list[int] = []
+
+        def onto_the_stale_number(pid: int, flags: int = 0) -> int:
+            pidfd = pidfd_open(pid, flags)
+            if moved:
+                return pidfd
+            moved.append(os.dup2(pidfd, stale))
+            os.close(pidfd)
+            return stale
+
+        monkeypatch.setattr(os, "pidfd_open", onto_the_stale_number)
+        try:
+            async with asyncio.timeout(10):
+                before = await store.capture(_BEFORE)
+        finally:
+            loop.remove_reader(stale)
+            os.close(stale)
+
+        assert moved
+        assert before == await store.capture(_AFTER)
+
+    asyncio.run(scenario())
+
+
+def test_a_git_command_that_never_finishes_fails_the_capture_and_is_killed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        from kinby.core import snapshots
+
+        monkeypatch.setattr(snapshots, "_GIT_SECONDS", 0.5)
+        store = await _opened(tmp_path)
+        spawn = asyncio.create_subprocess_exec
+        stalled: list[asyncio.subprocess.Process] = []
+
+        async def stalled_git(program: str, *arguments: str, **options: Any) -> Any:
+            stalled.append(await spawn("sleep", "30", **options))
+            return stalled[-1]
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", stalled_git)
+        with pytest.raises(SnapshotError, match=r"did not finish within 0\.5 seconds"):
+            async with asyncio.timeout(10):
+                await store.capture(_BEFORE)
+
+        assert [process.returncode for process in stalled] == [-9]
 
     asyncio.run(scenario())
 

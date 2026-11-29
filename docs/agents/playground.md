@@ -69,6 +69,17 @@ ssh -o BatchMode=yes playground 'docker exec kinby-hub-1 python -c "import sqlit
 ssh -o BatchMode=yes playground 'docker exec <id> git -C /instance/workspace worktree list; docker top <id> -eo pid,etimes,args | cut -c1-160'
 ```
 
+## An instance that stops starting turns
+
+It still answers `/health` and records each delivery as `signal.received`, but no `turn.started` follows. Before restarting it, take its asyncio task tree, which shows the await each stuck task is blocked on. Run it inside the instance's container, against the `kinby serve` PID there, which has been `7` on every image so far:
+
+```sh
+# The PID: the process whose command line ends in "serve". Then its task tree.
+ssh -o BatchMode=yes playground 'docker exec <id> sh -c "grep -l serve /proc/[0-9]*/cmdline"; docker exec <id> python -m asyncio pstree 7'
+```
+
+A scheduler stuck in `Scheduler.tick` names the turn step it waits on. When the leaf is `Process.wait` on a child, check whether that child is a zombie (`State: Z` in `/proc/<child pid>/status`), and whether the loop's epoll fd still watches the child's pidfd (the `tfd:` lines of `/proc/7/fdinfo/<epoll fd>`). A child that exited but whose pidfd is unwatched means some code closed an fd that was still registered with the loop (#1567).
+
 ## Runs that need a human
 
 A run that stopped stays unfinished in `needs-human`. Putting `ready-for-agent` back on its issue starts nothing while that run exists, because the hub hands the scan the same run again. Restart the run through the hub instead, by its run id or its issue number. `hub.sh retry 825` tries the step it stopped at again, and `hub.sh send-back 825 prepare` sends it to an earlier step. `hub.sh cancel 825` ends it, and then the label starts a new run, unless the issue already has an open agent pull request.

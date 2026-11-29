@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,6 +20,10 @@ SNAPSHOTS_DIR = "snapshots.git"
 _AUTHOR_NAME = "kinby"
 _AUTHOR_EMAIL = "kinby@localhost"
 _CANCEL_WAIT_SECONDS = 5.0
+_KILL_WAIT_SECONDS = 1.0
+#: How long one git command may run before the snapshot gives up on it. A snapshot is never worth
+#: holding the turn's claim and the scheduler's pass for longer (ADR 0027).
+_GIT_SECONDS = 120.0
 
 SnapshotRef = NewType("SnapshotRef", str)
 
@@ -236,26 +241,76 @@ async def _run_git_output(
         )
     except OSError as exc:
         raise SnapshotError(f"git {_subcommand(arguments)} could not run: {exc}") from exc
+    output: tuple[bytes, bytes] | None = None
     try:
-        stdout, stderr = await process.communicate(None if stdin is None else stdin.encode())
+        async with asyncio.timeout(_GIT_SECONDS):
+            output = await _exchange(process, None if stdin is None else stdin.encode())
+            await process.wait()
+    except TimeoutError:
+        pass
     except asyncio.CancelledError:
         # An interrupt cancels the turn mid-capture. Let git finish and release
         # index.lock, or the capture that closes the turn finds the lock taken.
         # These commands write at most a hex id, so no pipe fills while we wait.
-        try:
-            await asyncio.wait_for(process.wait(), timeout=_CANCEL_WAIT_SECONDS)
-        except TimeoutError:
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
-            await process.wait()
+        await _stop(process, _CANCEL_WAIT_SECONDS)
         raise
     except OSError as exc:
         raise SnapshotError(f"git {_subcommand(arguments)} could not run: {exc}") from exc
-    if process.returncode not in allowed_returncodes:
+    # A loop that lost track of git's pidfd never reports its exit, so ask the kernel (#1567).
+    returncode = process.returncode if process.returncode is not None else _reaped(process)
+    if output is None or returncode is None:
+        await _stop(process, 0)
+        raise SnapshotError(
+            f"git {_subcommand(arguments)} did not finish within {_GIT_SECONDS:g} seconds."
+        )
+    stdout, stderr = output
+    if returncode not in allowed_returncodes:
         reason = stderr.decode(errors="replace").strip()
         raise SnapshotError(f"git {_subcommand(arguments)} failed: {reason}")
     return stdout.decode()
+
+
+async def _exchange(
+    process: asyncio.subprocess.Process, stdin: bytes | None
+) -> tuple[bytes, bytes]:
+    """Feed git *stdin* while reading all it writes, as ``communicate`` does without the wait."""
+    assert process.stdout is not None and process.stderr is not None
+
+    async def feed() -> None:
+        if process.stdin is None:
+            return
+        with suppress(BrokenPipeError, ConnectionResetError):
+            process.stdin.write(stdin or b"")
+            await process.stdin.drain()
+        process.stdin.close()
+
+    stdout, stderr, _ = await asyncio.gather(process.stdout.read(), process.stderr.read(), feed())
+    return stdout, stderr
+
+
+async def _stop(process: asyncio.subprocess.Process, grace: float) -> None:
+    """Give git *grace* seconds to exit, then kill it, never waiting long on the loop to say so."""
+    if await _exited(process, grace) is None:
+        with suppress(ProcessLookupError):
+            process.kill()
+        await _exited(process, _KILL_WAIT_SECONDS)
+
+
+async def _exited(process: asyncio.subprocess.Process, seconds: float) -> int | None:
+    """The exit code the loop reports within *seconds*, or else the kernel's."""
+    with suppress(TimeoutError):
+        return await asyncio.wait_for(process.wait(), seconds)
+    return _reaped(process)
+
+
+def _reaped(process: asyncio.subprocess.Process) -> int | None:
+    """Reap the child if it has exited and return its code, or ``None`` while it runs."""
+    try:
+        pid, status = os.waitpid(process.pid, os.WNOHANG)
+    except ChildProcessError:
+        # The loop reaped it in the meantime.
+        return process.returncode
+    return None if pid == 0 else os.waitstatus_to_exitcode(status)
 
 
 def _subcommand(arguments: tuple[str, ...]) -> str:

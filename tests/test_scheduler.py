@@ -32,7 +32,7 @@ from kinby.contracts import (
     UserOrigin,
     is_turn_closing,
 )
-from kinby.core import turns
+from kinby.core import snapshots, turns
 from kinby.core.dispatcher import (
     ScheduledTurnConfig,
     TurnConfig,
@@ -1619,6 +1619,67 @@ def test_scheduler_fires_every_pending_delivery_in_receipt_order(tmp_path: Path)
             and isinstance(event.payload.origin, RoutineOrigin)
             and event.payload.origin.trigger is RoutineTrigger.SIGNAL
         ] == [item.thread_id for item in received]
+
+    asyncio.run(scenario())
+
+
+def test_a_capture_that_cannot_finish_starts_its_turn_without_it_and_the_next_delivery_starts(
+    tmp_path, monkeypatch
+):
+    """A snapshot git that never finishes holds neither the turn's claim nor the pass (#1567)."""
+
+    async def scenario():
+        monkeypatch.setattr(snapshots, "_GIT_SECONDS", 0.5)
+        instance = instance_at(tmp_path)
+        routine_file(instance, "description: News")
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        store = await snapshots.WorkspaceSnapshots.open(
+            instance.manifest.state_dir, workspace, enabled=True
+        )
+        runner = BlockingRunner()
+        dispatcher = runtime(
+            instance, FakeClock(datetime(2026, 9, 6, 9, tzinfo=UTC)), runner, store
+        )
+        assert dispatcher.scheduler is not None
+        await call(dispatcher, "routine.run", name="news")
+        deliveries = [
+            await call(
+                dispatcher,
+                "routine.run",
+                name="news",
+                payload={"body": body, "content_type": "text/plain"},
+            )
+            for body in ("first", "second")
+        ]
+        runner.release.set()
+        await dispatcher.scheduler.drain()
+        spawn = asyncio.create_subprocess_exec
+        stalls = [True]
+
+        async def stalling_once(program, *arguments, **options):
+            if stalls:
+                stalls.pop()
+                return await spawn("sleep", "30", **options)
+            return await spawn(program, *arguments, **options)
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", stalling_once)
+        async with asyncio.timeout(20):
+            for _ in deliveries:
+                await dispatcher.scheduler.tick()
+                await dispatcher.scheduler.drain()
+
+        started = [
+            next(
+                event.payload
+                for event in EventLog(instance.manifest.state_dir).thread_events(delivery.thread_id)
+                if isinstance(event.payload, TurnStarted)
+            )
+            for delivery in deliveries
+        ]
+        assert not stalls
+        assert started[0].snapshot is None
+        assert started[1].snapshot is not None
 
     asyncio.run(scenario())
 
