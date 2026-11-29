@@ -48,6 +48,9 @@ class ReminderStore:
         self._db = open_database(state_dir)
         self._log = log
 
+    def close(self) -> None:
+        self._db.close()
+
     def create(
         self,
         command: ReminderCreateCommand,

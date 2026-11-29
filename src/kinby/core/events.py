@@ -255,6 +255,10 @@ class EventLog:
         with self._using_db:
             return [*EventReader(self._db).thread_events(thread_id, after_sequence)]
 
+    def close(self) -> None:
+        with self._using_db:
+            self._db.close()
+
     def turn_events(self, turn_id: UUID) -> list[Event]:
         with self._using_db:
             return [*EventReader(self._db).turn_events(turn_id)]

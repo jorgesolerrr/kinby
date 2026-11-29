@@ -95,12 +95,14 @@ def evaluate(
     ):
         action = GateAction.DENY if mode is PermissionMode.READ_ONLY else GateAction.ALLOW
         return GateDecision(action, GateRule("view"))
-    if tool is not None and tool.page and user_started and call.name not in policy.tools:
+    if (
+        tool is not None
+        and (tool.page or tool.reminder)
+        and user_started
+        and call.name not in policy.tools
+    ):
         action = GateAction.DENY if mode is PermissionMode.READ_ONLY else GateAction.ALLOW
-        return GateDecision(action, GateRule("view.page"))
-    if tool is not None and tool.reminder and user_started and call.name not in policy.tools:
-        action = GateAction.DENY if mode is PermissionMode.READ_ONLY else GateAction.ALLOW
-        return GateDecision(action, GateRule("reminder"))
+        return GateDecision(action, GateRule("view.page" if tool.page else "reminder"))
     if (
         mode is not PermissionMode.READ_ONLY
         and call.name == "bash"
