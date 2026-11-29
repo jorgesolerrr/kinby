@@ -17,7 +17,7 @@ The package scaffold is in place. Clone the repo, run `uv sync`, then `uv run ki
 
 - [`CONTEXT.md`](CONTEXT.md) — the project's ubiquitous language.
 
-Instance init, manifest parsing, and discovery are in place. The agent loop comes later.
+Instance init, manifest parsing, discovery, and the agent loop are in place.
 
 The single-user hub can now prepare, start, and inspect instances through the typed contract. Run its Docker-backed process with an explicit state directory and source checkout:
 
