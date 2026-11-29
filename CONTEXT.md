@@ -22,11 +22,11 @@ Durable knowledge the agent keeps about its user: the **profile** plus the **kno
 
 ### Profile
 
-The human-legible record of the user's preferences, persona settings, and standing instructions. The only memory that is always present in the agent's context; directly editable by the user.
+The human-legible record of the user's preferences, persona settings, and standing instructions. Always present in the agent's context, as the **standing facts** are; only the user writes it.
 
 ### Knowledge graph
 
-The life wiki: entities, episodes, and time-stamped facts about the user's life — drawn from documents, emails, and other content the user grants the agent, plus facts distilled from conversation. Queried by the agent on demand (never auto-injected); answers "search my life" and "what happened on X day". Retires the earlier term *memory graph*.
+The life wiki: entities, episodes, and time-stamped facts about the user's life — drawn from documents, emails, and other content the user grants the agent, plus facts distilled from conversation. Queried by the agent on demand; of its contents only the **standing facts** are put in the context unasked. It answers "search my life" and "what happened on X day". Retires the earlier term *memory graph*.
 
 ### Episode
 
@@ -34,7 +34,12 @@ One distilled record in the **knowledge graph** of a single **turn** or **factor
 
 ### Fact
 
-An atomic, timestamped statement in the **knowledge graph**, recorded when it is learned. Recency decides which fact is current: the latest fact about a subject wins. The agent remembers a fact in a **thread**; the user can add one from a client, and that fact belongs to no thread. A fact **dreaming** writes cites its **source episodes**, the episodes it was learned from, and carries the **workbench** mark they all share, if they share one. A fact **consolidation** writes may also name older live facts it **supersedes**, hiding them without changing their files. A search finds such a fact by its own words or by those of its source episodes.
+An atomic, timestamped statement in the **knowledge graph**, recorded when it is learned. Recency decides which fact is current: the latest fact about a subject wins. The agent remembers a fact in a **thread**; the user can add one from a client, and that fact belongs to no thread. A fact **dreaming** writes cites its **source episodes**, the episodes it was learned from, and carries the **workbench** mark they all share, if they share one. A fact **consolidation** writes may also name older live facts it **supersedes**, hiding them without changing their files. A search finds such a fact by its own words or by those of its source episodes. A fact the agent remembers may name one live fact it replaces, which it **supersedes**.
+
+### Standing fact
+
+A **fact** the user stated about themselves or about how they want work done, which applies whatever the task: "I am vegetarian", "invoices as PDF, never Word". It carries the user's own words as its quote, and kinby checks that quote against what the user wrote before the fact is written unasked. Every **turn** of the **instance** gets its standing facts in the context next to the **profile**, under a size budget; one that does not fit stays an ordinary fact a search finds. The agent, **consolidation** or the user marks a fact standing, and a choice the user made by hand is never changed by the other two. When they disagree, the user's message wins, then the profile, then the newest standing fact.
+_Avoid_: essential memory, pinned fact, core memory
 
 ### Correction
 
@@ -51,7 +56,7 @@ _Avoid_: dream phase
 
 ### Consolidation
 
-The nightly **dreaming stage**. It reviews uncovered **episodes** and writes concise **facts** for lessons or details at least two episodes repeat, or an **area fact** for an area they share, citing them as its **source episodes** and naming any live facts they **supersede**. Each episode matches earlier episodes and live facts within its own **workbench**, or unmarked with unmarked. A source may be an earlier episode on the same subjects that it covered on another night and no fact cites. Its own write needs no approval, and it defaults to the **recap** model unless its routine names a model.
+The nightly **dreaming stage**. It reviews uncovered **episodes** and writes concise **facts** for lessons or details at least two episodes repeat, or an **area fact** for an area they share, citing them as its **source episodes** and naming any live facts they **supersede**. Each episode matches earlier episodes and live facts within its own **workbench**, or unmarked with unmarked. A source may be an earlier episode on the same subjects that it covered on another night and no fact cites. A **standing fact** is the exception to two episodes: it may cite the one episode that records the user's statement. Its own write needs no approval, and it defaults to the **recap** model unless its routine names a model.
 
 ### Reflection
 
@@ -126,7 +131,7 @@ The correctness and memory-token thresholds a **feed** must pass before kinby bu
 
 ### Memory tool
 
-A core **tool** that exposes the **memory facade** to the model. Search and open are read tools, while remember and forget are write tools governed by the **gate**.
+A core **tool** that exposes the **memory facade** to the model. Search and open are read tools, while remember and forget are write tools governed by the **gate**. On a turn the user started, remember runs unasked, and for a **standing fact** only when its quote is in what the user wrote in the **thread**. Forget always follows the mode.
 
 ### Ingestion pipeline
 
