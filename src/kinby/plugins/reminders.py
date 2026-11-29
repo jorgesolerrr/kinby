@@ -80,6 +80,7 @@ def reminder_tools(clock: Callable[[], datetime] = utc_now) -> tuple[Tool, ...]:
             ReminderUpdateCommand(
                 id=id, prompt=prompt, title=title, delay=delay, at=at, timezone=timezone
             ),
+            zone=context.instance.manifest.routines.timezone,
             now=clock(),
         )
         return reminder.model_dump_json(exclude_none=True)
