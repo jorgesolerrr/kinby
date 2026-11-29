@@ -193,7 +193,7 @@ The decorator's arguments, all by keyword:
 
 - `write`: required. True for a tool that changes anything.
 - `paths`: the names of the parameters that hold a path, which a `code` step resolves against the run folder before the call.
-- `hub`, `notify`, `view` and `page`: these mark kinby's own hub, notify and view tools. A factory's tool leaves them out.
+- `hub`, `notify`, `view`, `page` and `reminder`: these mark kinby's own hub, notify, view and reminder tools. A factory's tool leaves them out.
 
 A workbench has no tool context, so a tool that takes a `ToolContext` parameter fails.
 

@@ -32,6 +32,7 @@ from kinby.plugins.listed_tools import (
     listed,
     mcp_tools_listed,
 )
+from kinby.plugins.reminders import reminder_tools
 from kinby.plugins.tools import Tool
 
 _GROUP_NAMES = {
@@ -39,6 +40,7 @@ _GROUP_NAMES = {
     BuiltInToolGroup.MEMORY: "memory tools",
     BuiltInToolGroup.BROWSER: "browser tools",
     BuiltInToolGroup.AUTHORED: "authored tools",
+    BuiltInToolGroup.REMINDERS: "reminder tools",
 }
 
 
@@ -164,6 +166,7 @@ def _kinby_tools(instance_path: Path) -> dict[BuiltInToolGroup, tuple[Tool, ...]
         BuiltInToolGroup.DEFAULTS: DEFAULT_TOOLS,
         BuiltInToolGroup.MEMORY: tuple(memory_tools(GraphStore(instance_path))),
         BuiltInToolGroup.BROWSER: BROWSER_TOOLS,
+        BuiltInToolGroup.REMINDERS: reminder_tools(),
     }
 
 

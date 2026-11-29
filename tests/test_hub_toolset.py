@@ -136,16 +136,16 @@ def test_a_stopped_instance_gives_each_built_in_group_its_tools_states_and_loade
         instance_id, instance = await stopped_instance(hub)
         manifest = instance.path / "kinby.toml"
         manifest.write_text(
-            manifest.read_text(encoding="utf-8")
-            + '\n[tools]\nauthored = false\ndefault_states = { memory = "searchable" }\n'
-            'states = { bash = "off", memory_open = "loaded" }\n',
+            manifest.read_text(encoding="utf-8") + "\n[tools]\nauthored = false\n"
+            'default_states = { memory = "searchable", reminders = "searchable" }\n'
+            'states = { bash = "off", memory_open = "loaded", reminder_list = "loaded" }\n',
             encoding="utf-8",
         )
         return await toolset_of(hub, instance_id)
 
     toolset = asyncio.run(scenario())
 
-    defaults, memory, browser, authored = toolset.built_in_groups
+    defaults, memory, browser, authored, reminders = toolset.built_in_groups
     assert [group.group for group in toolset.built_in_groups] == list(BuiltInToolGroup)
     assert (defaults.on, defaults.default_state) == (True, ToolState.LOADED)
     assert (tool(defaults, "bash").state, tool(defaults, "bash").source) == (
@@ -165,6 +165,19 @@ def test_a_stopped_instance_gives_each_built_in_group_its_tools_states_and_loade
     assert (browser.on, browser.loaded_tokens) == (False, 0)
     assert {each.state for each in browser.tools or ()} == {ToolState.OFF}
     assert (authored.on, authored.tools, authored.loaded_tokens) == (False, None, 0)
+    assert [each.name for each in reminders.tools or ()] == [
+        "reminder_cancel",
+        "reminder_create",
+        "reminder_list",
+        "reminder_update",
+    ]
+    assert (reminders.on, reminders.default_state) == (True, ToolState.SEARCHABLE)
+    assert (tool(reminders, "reminder_list").state, tool(reminders, "reminder_list").source) == (
+        ToolState.LOADED,
+        ToolStateSource.INSTANCE,
+    )
+    assert tool(reminders, "reminder_create").state is ToolState.SEARCHABLE
+    assert reminders.loaded_tokens == tool(reminders, "reminder_list").tokens
 
 
 def test_web_search_is_off_and_adds_nothing_until_the_instance_holds_its_backends_key(
@@ -248,7 +261,7 @@ def test_a_record_that_does_not_parse_lists_no_tools_and_the_hub_still_lists_the
 
     [server] = toolset.mcp_server_groups
     assert server.tools is None
-    assert toolset.built_in_groups[-1].tools is None
+    assert toolset.built_in_groups[3].tools is None
     assert len(listed.instances) == 1
 
 

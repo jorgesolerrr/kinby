@@ -32,7 +32,14 @@ import {
   type TurnBlock,
   type ViewStep,
 } from "@/lib/timeline"
-import { BellIcon, FactoryIcon, HouseIcon, RepeatIcon, type LucideIcon } from "lucide-react"
+import {
+  BellIcon,
+  FactoryIcon,
+  HouseIcon,
+  InfoIcon,
+  RepeatIcon,
+  type LucideIcon,
+} from "lucide-react"
 
 export function Transcript({
   turns,
@@ -114,6 +121,7 @@ const STARTED_BY_ICONS: Record<Exclude<TurnBlock["startedBy"]["kind"], "user">, 
   "factory-run": FactoryIcon,
   "home-instance": HouseIcon,
   reminder: BellIcon,
+  kinby: InfoIcon,
 }
 
 /**
@@ -180,12 +188,14 @@ function Turn({
               <time dateTime={turn.startedAt}>{startedAt(turn.startedAt)}</time>
             </MarkerContent>
           </Marker>
-          <p className="pl-6 text-sm whitespace-pre-wrap text-muted-foreground">
-            <ReferencedText
-              text={turn.request}
-              references={referencesIn(turn.request, turn.skills)}
-            />
-          </p>
+          {turn.request !== "" && (
+            <p className="pl-6 text-sm whitespace-pre-wrap text-muted-foreground">
+              <ReferencedText
+                text={turn.request}
+                references={referencesIn(turn.request, turn.skills)}
+              />
+            </p>
+          )}
         </div>
       )}
       {grouped(turn.steps).map((run) =>

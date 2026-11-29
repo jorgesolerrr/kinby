@@ -389,12 +389,6 @@ class Scheduler:
         return accepted
 
     async def _fire_reminder(self, reminder: ReminderSummary) -> None:
-        try:
-            await self._wake_reminder(reminder)
-        except (BudgetExceeded, ModelUnpriced) as refusal:
-            await self._refuse_reminder(reminder, str(refusal))
-
-    async def _wake_reminder(self, reminder: ReminderSummary) -> AcceptedResult:
         trigger = (
             ReminderTrigger.CATCH_UP
             if reminder.due_at < self._started_at
@@ -403,15 +397,18 @@ class Scheduler:
         origin = ReminderOrigin(
             reminder_id=reminder.id, scheduled_for=reminder.due_at, trigger=trigger
         )
-        return await self._turns.wake_claimed(
-            reminder.thread_id,
-            reminder.title,
-            reminder.prompt,
-            origin,
-            lambda thread_id, turn_id: self._reminders.claim(
-                reminder.id, thread_id, turn_id, self._clock()
-            ),
-        )
+        try:
+            await self._turns.wake_claimed(
+                reminder.thread_id,
+                reminder.title,
+                reminder.prompt,
+                origin,
+                lambda thread_id, turn_id: self._reminders.claim(
+                    reminder.id, thread_id, turn_id, self._clock()
+                ),
+            )
+        except (BudgetExceeded, ModelUnpriced) as refusal:
+            await self._refuse_reminder(reminder, str(refusal))
 
     def _reread_manifest(self) -> None:
         """Take the routines timezone from kinby.toml as it is now, or keep the last valid one."""
@@ -464,9 +461,11 @@ class Scheduler:
             if scheduled is not None:
                 waiting.append(scheduled[0])
             rearm = None
+            # The reminder still waiting behind the work chosen, which a refusal of it reaches.
+            behind = reminder
             if reminder is not None and all(reminder.due_at < time for time in waiting):
                 firing = self._fire_reminder(reminder)
-                reminder = None
+                behind = None
             elif delivery is not None and (
                 scheduled is None or delivery.delivery.received_at <= scheduled[0]
             ):
@@ -490,22 +489,20 @@ class Scheduler:
             else:
                 return
             try:
-                await firing
+                try:
+                    await firing
+                except BudgetExceeded, ModelUnpriced:
+                    if rearm is not None:
+                        name, armed = rearm
+                        self._armed[name] = ArmedRoutine(
+                            armed.schedule, self._next(armed.schedule, self._clock())
+                        )
+                    if behind is None:
+                        return
+                    # The refused work stays waiting, and a reminder behind it would wait with it.
+                    await self._fire_reminder(behind)
             except InstanceBusy, InstanceDraining:
                 return
-            except BudgetExceeded, ModelUnpriced:
-                if rearm is not None:
-                    name, armed = rearm
-                    self._armed[name] = ArmedRoutine(
-                        armed.schedule, self._next(armed.schedule, self._clock())
-                    )
-                if reminder is None:
-                    return
-                # The refused work stays waiting, and a reminder behind it would wait with it.
-                try:
-                    await self._fire_reminder(reminder)
-                except InstanceBusy, InstanceDraining:
-                    return
             self.schedule()
 
     async def _refuse_reminder(self, reminder: ReminderSummary, reason: str) -> None:

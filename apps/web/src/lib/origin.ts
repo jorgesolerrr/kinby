@@ -13,5 +13,7 @@ export function originLabel(origin: TurnBlock["startedBy"]): string {
       return "Home instance"
     case "reminder":
       return "Reminder"
+    case "kinby":
+      return "kinby"
   }
 }

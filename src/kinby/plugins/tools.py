@@ -205,6 +205,7 @@ def tool(
     notify: bool = False,
     view: bool = False,
     page: bool = False,
+    reminder: bool = False,
 ) -> Callable[[ToolFunction], Tool]:
     """Build a structured tool from a function signature and docstring."""
 
@@ -235,6 +236,7 @@ def tool(
             notify=notify,
             view=view,
             page=page,
+            reminder=reminder,
             context_parameter=context_parameter,
         )
 

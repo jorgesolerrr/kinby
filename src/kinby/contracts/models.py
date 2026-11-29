@@ -3939,6 +3939,7 @@ class BuiltInToolGroup(StrEnum):
     MEMORY = "memory"
     BROWSER = "browser"
     AUTHORED = "authored"
+    REMINDERS = "reminders"
 
 
 class ToolGroupStates(ContractModel):

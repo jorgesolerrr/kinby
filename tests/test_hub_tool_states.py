@@ -86,7 +86,7 @@ def test_switching_a_group_off_and_giving_a_tool_its_own_state_is_a_config_chang
 
     assert isinstance(changed, InstanceToolsetResult)
     assert changed == read(hub, instance_id)
-    defaults, memory, _, _ = changed.built_in_groups
+    defaults, memory, *_ = changed.built_in_groups
     assert (tool(defaults, "bash").state, tool(defaults, "bash").source) == (
         ToolState.OFF,
         ToolStateSource.INSTANCE,
@@ -115,6 +115,44 @@ def test_the_instances_next_turn_takes_the_states(tmp_path: Path) -> None:
     )
 
     assert not {"bash", "memory_search"} & sent(load_instance(instance.path))
+
+
+def test_the_reminder_tools_switch_off_and_take_their_own_states(tmp_path: Path) -> None:
+    hub, instance_id, instance = created(tmp_path)
+    reminders = BuiltInToolGroup.REMINDERS
+
+    off = set_states(
+        hub,
+        instance_id,
+        read(hub, instance_id),
+        built_in_groups={reminders: ToolGroupStates(on=False)},
+    )
+    assert isinstance(off, InstanceToolsetResult)
+    assert "reminder_create" not in sent(load_instance(instance.path))
+    on = set_states(
+        hub,
+        instance_id,
+        off,
+        built_in_groups={
+            reminders: ToolGroupStates(
+                default_state=ToolState.SEARCHABLE,
+                tool_states={"reminder_list": ToolState.LOADED},
+            )
+        },
+    )
+
+    assert isinstance(on, InstanceToolsetResult)
+    group = on.built_in_groups[-1]
+    assert (group.group, group.on, group.default_state) == (reminders, True, ToolState.SEARCHABLE)
+    assert tool(group, "reminder_list").state is ToolState.LOADED
+    assert tool(group, "reminder_cancel").state is ToolState.SEARCHABLE
+    offered = sent(load_instance(instance.path))
+    assert "reminder_list" in offered
+    assert "reminder_cancel" not in offered
+    first, second = ConfigChangeLog(instance.manifest.state_dir).history(None, 10)[::-1]
+    assert "+reminders = false" in first.diff
+    assert '+default_states = {reminders = "searchable"}' in second.diff
+    assert '+states = {reminder_list = "loaded"}' in second.diff
 
 
 def test_a_built_in_group_resets_to_kinbys_default(tmp_path: Path) -> None:

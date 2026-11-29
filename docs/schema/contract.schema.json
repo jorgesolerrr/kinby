@@ -1072,7 +1072,8 @@
         "defaults",
         "memory",
         "browser",
-        "authored"
+        "authored",
+        "reminders"
       ],
       "title": "BuiltInToolGroup",
       "type": "string"
