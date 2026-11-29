@@ -717,8 +717,8 @@ class Turns:
         origin: Origin,
         claim: Callable[[UUID, UUID], None],
     ) -> AcceptedResult:
-        """Wake the thread, or a fresh one titled *title*, once *claim* takes the turn's thread
-        and id. A turn refused before it starts leaves *claim* uncalled."""
+        """Wake the thread, unarchived, or a fresh one titled *title*, once *claim* takes the
+        turn's thread and id. A turn refused before it starts leaves *claim* uncalled."""
         self.require_available()
         if thread_id is not None:
             self.require_thread(thread_id)
@@ -726,7 +726,11 @@ class Turns:
         turn_id = uuid4()
 
         def claimed() -> UUID:
-            woken = self._store.create(title).id if thread_id is None else thread_id
+            if thread_id is None:
+                woken = self._store.create(title).id
+            else:
+                woken = thread_id
+                self._store.unarchive(woken)
             claim(woken, turn_id)
             return woken
 

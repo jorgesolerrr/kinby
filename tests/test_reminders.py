@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from kinby.contracts import (
+    ApprovalRequested,
     ErrorCode,
     ErrorEnvelope,
     Event,
@@ -21,21 +22,27 @@ from kinby.contracts import (
     ReminderTrigger,
     ReminderTurnOutcome,
     Scope,
+    TakeoverRequested,
     ThreadListResult,
     TurnCompleted,
     TurnStarted,
+    UserOrigin,
 )
 from kinby.core.budgets import DailyCost
 from kinby.core.dispatcher import ScheduledTurnConfig, TurnConfig, build_dispatcher
+from kinby.core.errors import CodeStepFailed
 from kinby.core.events import EventLog
 from kinby.core.prompt import render_wake
 from kinby.core.reminders import ReminderStore
 from kinby.core.scheduler import SchedulerConfig
+from kinby.core.turn_metrics import UnpricedModel
+from kinby.core.turns import ParkedTurn
 from kinby.instance import Budgets, Instance, load_instance
 from tests.helpers import every_event, fixed_permission_ceiling, fixed_turn_preparation
+from tests.test_notify import recording_hub
 from tests.test_routine_grants import CallingModel, answer, news_instance, next_stop
 from tests.test_routines import instance_at, signal_runtime
-from tests.test_scheduler import FakeClock, ScriptedRunner, call, runtime
+from tests.test_scheduler import FakeClock, ScriptedRunner, call, events_for, runtime
 
 NOW = datetime(2026, 11, 28, 9, tzinfo=UTC)
 
@@ -502,41 +509,249 @@ def test_a_reminder_wakes_with_its_due_time_and_says_when_it_fires_late(
     assert ("late" in wake) is (trigger is ReminderTrigger.CATCH_UP)
 
 
-def test_a_reminder_the_daily_budget_refuses_fails_rather_than_firing_late(
-    tmp_path: Path,
+def in_thread(instance: Instance, thread_id: UUID, delay: str = "5m") -> ReminderSummary:
+    """A reminder made in a turn of the thread, which wakes back into it."""
+    store = ReminderStore(instance.manifest.state_dir, EventLog(instance.manifest.state_dir))
+    return store.create(
+        ReminderCreateCommand(prompt="Check the deploy.", delay=ReminderDelay(delay)),
+        zone=instance.manifest.routines.timezone,
+        now=NOW,
+        thread_id=thread_id,
+    )
+
+
+class UserTurnHoldingRunner(ScriptedRunner):
+    """Holds each user turn until released, and runs the rest through."""
+
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+
+    async def run(self, turn, context):
+        if isinstance(turn.origin, UserOrigin):
+            await self.release.wait()
+        return await super().run(turn, context)
+
+
+class UserTurnParkingRunner(ScriptedRunner):
+    """Parks each user turn on *park*, and runs the rest through."""
+
+    def __init__(self, park: ApprovalRequested | TakeoverRequested) -> None:
+        self.park = park
+        self.parked = asyncio.Event()
+
+    async def run(self, turn, context):
+        if not isinstance(turn.origin, UserOrigin):
+            return await super().run(turn, context)
+        await context.emit(self.park)
+        self.parked.set()
+        return ParkedTurn()
+
+
+def test_a_reminder_waits_out_a_live_turn_in_its_thread(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        runner = UserTurnHoldingRunner()
+        dispatcher = runtime(instance, clock, runner)
+        thread = await call(dispatcher, "thread.create", title="Deploys")
+        await call(dispatcher, "thread.turn.start", thread_id=thread.id, message="Hi")
+        reminder = in_thread(instance, thread.id)
+
+        clock.now = NOW + timedelta(minutes=5)
+        await dispatcher.scheduler.tick()
+        waiting = (await listed(dispatcher))[0].status
+        runner.release.set()
+        await events_for(dispatcher, thread.id)
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+
+        assert waiting is ReminderStatus.PENDING
+        [started] = reminder_turns(instance)
+        assert isinstance(started.origin, ReminderOrigin)
+        assert started.origin.reminder_id == reminder.id
+        [fired] = await listed(dispatcher, closed=True)
+        assert fired.fired_thread_id == thread.id
+        threads = await call(dispatcher, "thread.list", filter="all")
+        assert [listed_thread.id for listed_thread in threads.threads] == [thread.id]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "park",
+    [
+        ApprovalRequested(
+            approval_id=uuid4(), name="write_note", arguments={}, rule="mode.ask.write"
+        ),
+        TakeoverRequested(takeover_id=uuid4(), reason="Sign in."),
+    ],
+    ids=["approval", "takeover"],
+)
+def test_a_reminder_waits_out_a_parked_turn_in_its_thread(
+    tmp_path: Path, park: ApprovalRequested | TakeoverRequested
 ) -> None:
     async def scenario() -> None:
         clock = FakeClock(NOW)
         instance = instance_at(tmp_path)
-        dispatcher = build_dispatcher(
-            instance.manifest.state_dir,
-            event_log=EventLog(instance.manifest.state_dir, clock=clock),
-            turns=ScheduledTurnConfig(
-                TurnConfig(
-                    partial(
-                        fixed_turn_preparation,
-                        budgets=Budgets(usd_per_day=1),
-                        daily_cost=DailyCost(usd=2),
-                    ),
-                    fixed_permission_ceiling,
-                    ScriptedRunner(),
-                ),
-                SchedulerConfig(instance, clock),
-            ),
-        )
-        await created(dispatcher, delay="5m")
+        runner = UserTurnParkingRunner(park)
+        dispatcher = runtime(instance, clock, runner)
+        thread = await call(dispatcher, "thread.create", title="Deploys")
+        await call(dispatcher, "thread.turn.start", thread_id=thread.id, message="Hi")
+        await runner.parked.wait()
+        await dispatcher.scheduler.drain()
+        in_thread(instance, thread.id)
 
         clock.now = NOW + timedelta(minutes=5)
         await dispatcher.scheduler.tick()
+        waiting = (await listed(dispatcher))[0].status
+        await call(dispatcher, "thread.turn.interrupt", thread_id=thread.id)
         await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
 
-        [failed] = await listed(dispatcher, closed=True)
-        assert failed.status is ReminderStatus.FAILED
-        assert failed.failure_reason is not None
-        assert "budget" in failed.failure_reason
-        assert reminder_turns(instance) == []
-        thread_list = await call(dispatcher, "thread.list", filter="all")
-        assert thread_list.threads == []
+        assert waiting is ReminderStatus.PENDING
+        assert len(reminder_turns(instance)) == 1
+        [fired] = await listed(dispatcher, closed=True)
+        assert fired.fired_thread_id == thread.id
+        assert fired.outcome is ReminderTurnOutcome.COMPLETED
+
+    asyncio.run(scenario())
+
+
+def test_a_reminder_unarchives_the_thread_it_fires_into(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        dispatcher = runtime(instance, clock)
+        thread = await call(dispatcher, "thread.create", title="Deploys")
+        await call(dispatcher, "thread.archive", thread_id=thread.id)
+        in_thread(instance, thread.id)
+
+        clock.now = NOW + timedelta(minutes=5)
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+
+        sidebar = await call(dispatcher, "thread.list", filter="sidebar")
+        assert isinstance(sidebar, ThreadListResult)
+        assert [
+            (listed_thread.id, listed_thread.archived) for listed_thread in sidebar.threads
+        ] == [(thread.id, False)]
+
+    asyncio.run(scenario())
+
+
+def refusing_runtime(instance: Instance, clock: FakeClock, refusal: str):
+    preparation = (
+        partial(fixed_turn_preparation, budgets=Budgets(usd_per_day=1), daily_cost=DailyCost(usd=2))
+        if refusal == "budget"
+        else partial(
+            fixed_turn_preparation,
+            budgets=Budgets(usd_per_day=1),
+            unpriced_model=UnpricedModel("custom:unpriced"),
+        )
+    )
+    return build_dispatcher(
+        instance.manifest.state_dir,
+        event_log=EventLog(instance.manifest.state_dir, clock=clock),
+        turns=ScheduledTurnConfig(
+            TurnConfig(preparation, fixed_permission_ceiling, ScriptedRunner()),
+            SchedulerConfig(instance, clock),
+        ),
+    )
+
+
+@pytest.mark.parametrize("refusal,reason", [("budget", "budget"), ("unpriced", "no price")])
+def test_a_refused_reminder_fails_at_once_and_notifies_in_a_fresh_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str, reason: str
+) -> None:
+    async def scenario() -> None:
+        async with recording_hub(monkeypatch) as hub:
+            clock = FakeClock(NOW)
+            instance = instance_at(tmp_path)
+            dispatcher = refusing_runtime(instance, clock, refusal)
+            await created(dispatcher, delay="5m", title="Deploy")
+
+            clock.now = NOW + timedelta(minutes=5)
+            await dispatcher.scheduler.tick()
+            await dispatcher.scheduler.tick()
+            clock.now = NOW + timedelta(days=1)
+            await dispatcher.scheduler.tick()
+            await refusing_runtime(instance, clock, refusal).scheduler.tick()
+
+            [failed] = await listed(dispatcher, closed=True)
+            assert failed.status is ReminderStatus.FAILED
+            assert failed.failure_reason is not None
+            assert reason in failed.failure_reason
+            assert reminder_turns(instance) == []
+            threads = await call(dispatcher, "thread.list", filter="all")
+            [thread] = threads.threads
+            assert thread.title == "Deploy"
+            [raised] = hub.raised
+            assert raised.thread_id == thread.id
+            assert raised.source == "Deploy"
+            assert reason in raised.text
+
+    asyncio.run(scenario())
+
+
+def test_a_refused_reminder_notifies_in_its_own_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        async with recording_hub(monkeypatch) as hub:
+            clock = FakeClock(NOW)
+            instance = instance_at(tmp_path)
+            dispatcher = refusing_runtime(instance, clock, "budget")
+            thread = await call(dispatcher, "thread.create", title="Deploys")
+            in_thread(instance, thread.id)
+
+            clock.now = NOW + timedelta(minutes=5)
+            await dispatcher.scheduler.tick()
+            await dispatcher.scheduler.tick()
+
+            [raised] = hub.raised
+            assert raised.thread_id == thread.id
+            assert raised.source == "Deploys"
+            threads = await call(dispatcher, "thread.list", filter="all")
+            assert [listed_thread.id for listed_thread in threads.threads] == [thread.id]
+
+    asyncio.run(scenario())
+
+
+class FailingRunner(ScriptedRunner):
+    async def run(self, turn, context):
+        raise CodeStepFailed("deploy API unavailable")
+
+
+def test_a_failed_reminder_turn_notifies_once_and_never_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        async with recording_hub(monkeypatch) as hub:
+            clock = FakeClock(NOW)
+            instance = instance_at(tmp_path)
+            dispatcher = runtime(instance, clock, FailingRunner())
+            await created(dispatcher, delay="5m", title="Deploy")
+
+            clock.now = NOW + timedelta(minutes=5)
+            await dispatcher.scheduler.tick()
+            await dispatcher.scheduler.drain()
+            await dispatcher.scheduler.tick()
+            await dispatcher.scheduler.tick()
+            restarted = runtime(instance, clock, FailingRunner())
+            clock.now = NOW + timedelta(days=1)
+            await restarted.scheduler.tick()
+            await restarted.scheduler.drain()
+
+            assert len(reminder_turns(instance)) == 1
+            [fired] = await listed(restarted, closed=True)
+            assert fired.status is ReminderStatus.FIRED
+            assert fired.outcome is ReminderTurnOutcome.FAILED
+            [raised] = hub.raised
+            assert raised.thread_id == fired.fired_thread_id
+            assert raised.source == "Deploy"
+            assert "deploy API unavailable" in raised.text
 
     asyncio.run(scenario())
 

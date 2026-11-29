@@ -1,18 +1,22 @@
 """Keep one-shot reminders in the instance database and read their due instants (ADR 0136)."""
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kinby.contracts import (
+    Event,
+    EventType,
+    NotificationRaised,
     ReminderCancelCommand,
     ReminderCreateCommand,
     ReminderDelay,
     ReminderListCommand,
     ReminderListResult,
+    ReminderOrigin,
     ReminderStatus,
     ReminderSummary,
     ReminderTurnOutcome,
@@ -20,6 +24,7 @@ from kinby.contracts import (
     TurnCompleted,
     TurnFailed,
     TurnInterrupted,
+    TurnStarted,
 )
 from kinby.core.errors import ReminderNotFound, ReminderRefused
 from kinby.core.events import EventLog
@@ -30,6 +35,10 @@ _COLUMNS = (
     "fired_thread_id, fired_turn_id, failure_reason"
 )
 _DELAY = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+#: The events unnotified_failures folds.
+FAILURE_EVENTS = frozenset(
+    {EventType.TURN_STARTED, EventType.TURN_FAILED, EventType.NOTIFICATION_RAISED}
+)
 
 
 class ReminderStore:
@@ -231,6 +240,22 @@ def due_instant(when: ReminderDelay | datetime, zone: ZoneInfo, now: datetime) -
     except (OverflowError, ValueError) as exc:
         named = when.isoformat() if isinstance(when, datetime) else when
         raise ReminderRefused(f'"{named}" is past the times a reminder can come due at.') from exc
+
+
+def unnotified_failures(events: Iterable[Event]) -> list[tuple[Event, str]]:
+    """The closing event and failure of each reminder turn that failed, when no notification
+    has followed in its turn yet."""
+    reminder_turns: set[UUID] = set()
+    failures: dict[UUID, tuple[Event, str]] = {}
+    for event in events:
+        match event.payload:
+            case TurnStarted(origin=ReminderOrigin()):
+                reminder_turns.add(event.turn_id)
+            case TurnFailed(message=reason) if event.turn_id in reminder_turns:
+                failures[event.turn_id] = event, reason
+            case NotificationRaised():
+                failures.pop(event.turn_id, None)
+    return list(failures.values())
 
 
 def _duration(delay: ReminderDelay) -> timedelta:

@@ -11,7 +11,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from cronsim import CronSim
 
@@ -56,14 +56,14 @@ from kinby.core.errors import (
     RoutineNotFound,
 )
 from kinby.core.events import EventLog
-from kinby.core.reminders import ReminderStore
+from kinby.core.reminders import FAILURE_EVENTS, ReminderStore, unnotified_failures
 from kinby.core.routine_history import (
     ROUTINE_EVENTS,
     PendingDelivery,
     RoutineHistory,
     routine_history,
 )
-from kinby.core.threads import ThreadStore
+from kinby.core.threads import ThreadStore, first_message_title
 from kinby.core.turns import Turns
 from kinby.instance import Instance, ManifestError, inspect_instance
 from kinby.instance.config_changes import recorded_change
@@ -71,6 +71,7 @@ from kinby.instance.layout import ROUTINES_DIR
 from kinby.instance.routine_grants import RoutineGrants
 from kinby.plugins.notify import (
     NOTIFICATION_EVENTS,
+    UNTITLED,
     pending_notifications,
     raise_recorded,
     raises_notifications,
@@ -459,7 +460,7 @@ class Scheduler:
             rearm = fired = None
             if reminder is not None and all(reminder.due_at < time for time in waiting):
                 firing = self._fire_reminder(reminder)
-                fired = reminder.id
+                fired = reminder
             elif delivery is not None and (
                 scheduled is None or delivery.delivery.received_at <= scheduled[0]
             ):
@@ -487,9 +488,8 @@ class Scheduler:
             except InstanceBusy, InstanceDraining:
                 return
             except (BudgetExceeded, ModelUnpriced) as refusal:
-                # Held until the budget renews, it would fire stale hours later (ADR 0136).
                 if fired is not None:
-                    self._reminders.fail(fired, str(refusal))
+                    await self._refuse_reminder(fired, str(refusal))
                 if rearm is not None:
                     name, armed = rearm
                     self._armed[name] = ArmedRoutine(
@@ -497,6 +497,43 @@ class Scheduler:
                     )
                 return
             self.schedule()
+
+    async def _refuse_reminder(self, reminder: ReminderSummary, reason: str) -> None:
+        """Fail the reminder, which held until the budget renews would fire stale hours later
+        (ADR 0136), and tell the user in its thread, or in a fresh one the notification opens."""
+        self._reminders.fail(reminder.id, reason)
+        if not raises_notifications():
+            return
+        thread_id = (
+            reminder.thread_id
+            or self._store.create(reminder.title or first_message_title(reminder.prompt)).id
+        )
+        await self._notify(
+            thread_id,
+            uuid4(),
+            "Reminder not fired",
+            f"{reason} kinby marked the reminder failed rather than fire it late.",
+        )
+        self.schedule()
+
+    async def _notify_failed_reminders(self) -> None:
+        """Tell the user once of each reminder turn that failed. kinby never fires it again."""
+        if not raises_notifications():
+            return
+        for failure, reason in unnotified_failures(self._log.events_of(FAILURE_EVENTS)):
+            await self._notify(
+                failure.thread_id,
+                failure.turn_id,
+                "Reminder failed",
+                f"{reason} kinby does not fire the reminder again.",
+            )
+
+    async def _notify(self, thread_id: UUID, turn_id: UUID, title: str, text: str) -> None:
+        thread = self._store.thread(thread_id)
+        source = thread.title if thread is not None and thread.title else UNTITLED
+        await self._log.append(
+            thread_id, turn_id, NotificationRaised(source=source, title=title, text=text)
+        )
 
     async def _raise_notifications(self) -> None:
         """Raise each notification the hub has not answered, until one finds it out of reach."""
@@ -565,6 +602,7 @@ class Scheduler:
             )
             if notification is not None and raises_notifications():
                 await self._log.append(failure.event.thread_id, failure.event.turn_id, notification)
+        await self._notify_failed_reminders()
 
     async def drain(self) -> None:
         async with self._pass:
