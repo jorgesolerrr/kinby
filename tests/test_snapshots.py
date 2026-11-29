@@ -509,6 +509,35 @@ def test_a_git_command_that_never_finishes_fails_the_capture_and_is_killed(
     asyncio.run(scenario())
 
 
+def test_an_index_writer_killed_at_the_limit_leaves_no_lock_for_the_next_capture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A killed git never removes its index.lock, which would fail every later capture."""
+
+    async def scenario() -> None:
+        from kinby.core import snapshots
+
+        monkeypatch.setattr(snapshots, "_GIT_SECONDS", 0.5)
+        store = await _opened(tmp_path)
+        lock = store._git_dir / "index.lock"
+        spawn = asyncio.create_subprocess_exec
+
+        async def stalled_writer(program: str, *arguments: str, **options: Any) -> Any:
+            lock.touch()
+            return await spawn("sleep", "30", **options)
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", stalled_writer)
+        with pytest.raises(SnapshotError, match="did not finish"):
+            await store.capture(_BEFORE)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+
+        assert not lock.exists()
+        assert await store.capture(_AFTER)
+
+    asyncio.run(scenario())
+
+
 def test_captures_asked_for_at_once_do_not_fight_over_the_index(tmp_path: Path) -> None:
     """Turns on different threads share one workspace, one index and one lock file."""
 
