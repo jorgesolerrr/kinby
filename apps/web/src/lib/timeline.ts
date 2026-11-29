@@ -32,6 +32,8 @@ export interface TurnBlock {
     | { kind: "factory-run"; factory: string; step: string }
     | { kind: "home-instance" }
     | { kind: "reminder" }
+    /** No turn: kinby raised a notification outside one, and the block holds only that. */
+    | { kind: "kinby" }
   startedAt: string
   /** The day it started, `YYYY-MM-DD` in the browser's time zone. */
   startedOn: string
@@ -157,6 +159,24 @@ export function project(timeline: Timeline, event: Event): Timeline {
       steps: [],
     }
     return { ...timeline, sequence: event.sequence, turns: [...timeline.turns, turn] }
+  }
+  // kinby raises some notifications outside any turn, as for a refused reminder, so one opens a
+  // block of its own for them to land on.
+  if (
+    payload.type === "notification.raised" &&
+    !timeline.turns.some((turn) => turn.turnId === event.turn_id)
+  ) {
+    const notice: TurnBlock = {
+      turnId: event.turn_id,
+      startedBy: { kind: "kinby" },
+      startedAt: event.timestamp,
+      startedOn: localDay(event.timestamp),
+      request: "",
+      skills: [],
+      uploads: [],
+      steps: [],
+    }
+    return project({ ...timeline, turns: [...timeline.turns, notice] }, event)
   }
   // A call after the turn closed is its recap's or a compaction's, which sent no turn's context.
   const running = timeline.turns.some(

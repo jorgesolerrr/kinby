@@ -195,6 +195,44 @@ describe("a thread's timeline", () => {
     ])
   })
 
+  it("shows a notification kinby raised outside any turn in a block of its own", () => {
+    const timeline = replay(
+      [
+        "turn-1",
+        started("Check the deploy"),
+        { type: "turn.completed", input_tokens: 10, output_tokens: 5 },
+      ],
+      [
+        "notice-1",
+        {
+          type: "notification.raised",
+          source: "Deploy",
+          title: "Reminder not fired",
+          text: "The daily budget is spent.",
+        },
+        { type: "notification.accepted", raised: 3, notification_id: "n1" },
+      ],
+    )
+
+    expect(timeline.turns).toHaveLength(2)
+    expect(timeline.turns[1]).toMatchObject({
+      turnId: "notice-1",
+      startedBy: { kind: "kinby" },
+      request: "",
+      steps: [
+        {
+          kind: "notification",
+          raised: 3,
+          title: "Reminder not fired",
+          text: "The daily budget is spent.",
+          options: [],
+          hub: { kind: "accepted", notificationId: "n1" },
+        },
+      ],
+    })
+    expect(timeline.turns[1]?.end).toBeUndefined()
+  })
+
   it("names the routine that started a turn", () => {
     const [turn] = replay([
       "turn-1",

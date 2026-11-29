@@ -977,3 +977,30 @@ def test_a_reminder_behind_a_delivery_the_budget_refuses_is_refused_too(
             assert [raised.source for raised in hub.raised] == ["Deploy"]
 
     asyncio.run(scenario())
+
+
+def test_a_reminder_behind_a_routine_the_budget_refuses_is_refused_in_the_same_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        async with recording_hub(monkeypatch) as hub:
+            clock = FakeClock(NOW)
+            instance = instance_at(tmp_path)
+            routine_file(instance, "description: News\nschedule: 3 9 * * *")
+            dispatcher = refusing_runtime(instance, clock, "budget")
+            await created(dispatcher, delay="5m", title="Deploy")
+            await dispatcher.scheduler.tick()
+
+            clock.now = NOW + timedelta(minutes=5)
+            await dispatcher.scheduler.tick()
+
+            [failed] = await listed(dispatcher, closed=True)
+            assert failed.status is ReminderStatus.FAILED
+            # The hub takes what the pass recorded at the start of the next one.
+            await dispatcher.scheduler.tick()
+            assert "Deploy" in [raised.source for raised in hub.raised]
+            routines = await call(dispatcher, "routine.list")
+            assert routines.routines[0].next_run == NOW + timedelta(days=1, minutes=3)
+            assert reminder_turns(instance) == []
+
+    asyncio.run(scenario())
