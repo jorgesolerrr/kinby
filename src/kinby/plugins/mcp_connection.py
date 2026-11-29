@@ -175,7 +175,7 @@ async def _connect(
         async with asyncio.timeout(CONNECT_SECONDS), AsyncExitStack() as connecting:
             connecting.callback(stderr.close)
             client = await connecting.enter_async_context(
-                Client(_transport(entry, secrets, auth, stderr.file))
+                Client(_transport(entry, secrets, auth, stderr.file, connecting))
             )
             listed: list[McpTool] = []
             cursor: str | None = None
@@ -197,17 +197,22 @@ async def _connect(
 
 
 def _transport(
-    entry: McpServerEntry, secrets: Mapping[str, str], auth: httpx2.Auth | None, stderr: TextIO
+    entry: McpServerEntry,
+    secrets: Mapping[str, str],
+    auth: httpx2.Auth | None,
+    stderr: TextIO,
+    stack: AsyncExitStack,
 ) -> Transport:
     """How to reach the server *entry* defines, each of its values filled from *secrets*: its
     URL with its headers and *auth*, or its command over stdio with only the env it declares and
-    its stderr to *stderr*."""
+    its stderr to *stderr*. *stack* closes the HTTP client a remote server is reached with."""
     if isinstance(entry, McpHttpEntry):
         headers = {name: filled(value, secrets) for name, value in entry.headers.items()}
-        return streamable_http_client(
-            filled(entry.url, secrets),
-            http_client=create_mcp_http_client(headers=headers, auth=auth),
-        )
+        http_client = create_mcp_http_client(headers=headers, auth=auth)
+        # The SDK closes only a client it made, and one left to the garbage collector has its
+        # sockets closed behind the event loop's back (#1567).
+        stack.push_async_callback(http_client.aclose)
+        return streamable_http_client(filled(entry.url, secrets), http_client=http_client)
     parameters = StdioServerParameters(
         command=entry.command,
         args=[filled(arg, secrets) for arg in entry.args],

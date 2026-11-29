@@ -9,8 +9,10 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
+import httpx2
 import pytest
 
 from kinby.contracts import (
@@ -635,6 +637,32 @@ def test_a_signed_in_server_is_called_with_the_hubs_token_beside_its_fixed_heade
     files = b"".join(path.read_bytes() for path in instance.path.rglob("*") if path.is_file())
     assert oauth_server.tokens()
     assert not [token for token in oauth_server.tokens() if token.encode() in files]
+
+
+def test_a_turn_closes_the_http_client_of_each_remote_server_it_connected(
+    tmp_path: Path, oauth_server: OAuthMcpServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unclosed client leaves its sockets for the garbage collector, which closes them behind
+    the event loop's back (#1567)."""
+    created: list[httpx2.AsyncClient] = []
+    create = mcp_connection.create_mcp_http_client
+
+    def recorded(**options: Any) -> httpx2.AsyncClient:
+        created.append(create(**options))
+        return created[-1]
+
+    monkeypatch.setattr(mcp_connection, "create_mcp_http_client", recorded)
+
+    async def scenario() -> list[str]:
+        async with signed_in(tmp_path, oauth_server, monkeypatch) as (_, _, instance):
+            payloads = await turn(
+                instance, [("cockpit__look", {"text": "hi"})], PermissionMode.FULL_ACCESS
+            )
+        return outputs(payloads)
+
+    assert asyncio.run(scenario()) == ["looked: hi"]
+    assert created
+    assert all(client.is_closed for client in created)
 
 
 def test_a_token_the_server_stops_accepting_mid_turn_is_asked_for_once_more_and_the_call_retried(

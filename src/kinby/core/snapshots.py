@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,6 +20,13 @@ SNAPSHOTS_DIR = "snapshots.git"
 _AUTHOR_NAME = "kinby"
 _AUTHOR_EMAIL = "kinby@localhost"
 _CANCEL_WAIT_SECONDS = 5.0
+_KILL_WAIT_SECONDS = 1.0
+#: How long to wait for the loop to report git's exit once git has closed its output.
+_EXIT_WAIT_SECONDS = 1.0
+_INDEX_WRITERS = frozenset({"read-tree", "add", "update-index"})
+#: How long one git command may run before the snapshot gives up on it. A snapshot is never worth
+#: holding the turn's claim and the scheduler's pass for longer (ADR 0027).
+_GIT_SECONDS = 120.0
 
 SnapshotRef = NewType("SnapshotRef", str)
 
@@ -197,6 +205,9 @@ class WorkspaceSnapshots:
         stdin: str | None = None,
         allowed_returncodes: tuple[int, ...] = (0,),
     ) -> str:
+        # Only these take index.lock, and they run under _rebuilding_the_index, so a lock left by
+        # one that was killed belongs to nobody else.
+        writes_the_index = arguments[0] in _INDEX_WRITERS
         return await _run_git_output(
             f"--git-dir={self._git_dir}",
             f"--work-tree={self._work_tree}",
@@ -204,6 +215,7 @@ class WorkspaceSnapshots:
             cwd=self._work_tree,
             stdin=stdin,
             allowed_returncodes=allowed_returncodes,
+            index_lock=self._git_dir / "index.lock" if writes_the_index else None,
         )
 
 
@@ -224,6 +236,7 @@ async def _run_git_output(
     cwd: Path | None,
     stdin: str | None = None,
     allowed_returncodes: tuple[int, ...] = (0,),
+    index_lock: Path | None = None,
 ) -> str:
     try:
         process = await asyncio.create_subprocess_exec(
@@ -236,26 +249,82 @@ async def _run_git_output(
         )
     except OSError as exc:
         raise SnapshotError(f"git {_subcommand(arguments)} could not run: {exc}") from exc
+    output: tuple[bytes, bytes] | None = None
+    returncode: int | None = None
     try:
-        stdout, stderr = await process.communicate(None if stdin is None else stdin.encode())
+        async with asyncio.timeout(_GIT_SECONDS):
+            output = await _exchange(process, None if stdin is None else stdin.encode())
+        # Git closed its output, so it has exited or is about to. A loop that lost track of its
+        # pidfd never says so, and the kernel answers instead (#1567).
+        returncode = await _exited(process, _EXIT_WAIT_SECONDS)
+    except TimeoutError:
+        pass
     except asyncio.CancelledError:
         # An interrupt cancels the turn mid-capture. Let git finish and release
         # index.lock, or the capture that closes the turn finds the lock taken.
         # These commands write at most a hex id, so no pipe fills while we wait.
-        try:
-            await asyncio.wait_for(process.wait(), timeout=_CANCEL_WAIT_SECONDS)
-        except TimeoutError:
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
-            await process.wait()
+        await _stop(process, _CANCEL_WAIT_SECONDS, index_lock)
         raise
     except OSError as exc:
         raise SnapshotError(f"git {_subcommand(arguments)} could not run: {exc}") from exc
-    if process.returncode not in allowed_returncodes:
+    if output is None or returncode is None:
+        await _stop(process, 0, index_lock)
+        raise SnapshotError(
+            f"git {_subcommand(arguments)} did not finish within {_GIT_SECONDS:g} seconds."
+        )
+    stdout, stderr = output
+    if returncode not in allowed_returncodes:
         reason = stderr.decode(errors="replace").strip()
         raise SnapshotError(f"git {_subcommand(arguments)} failed: {reason}")
     return stdout.decode()
+
+
+async def _exchange(
+    process: asyncio.subprocess.Process, stdin: bytes | None
+) -> tuple[bytes, bytes]:
+    """Feed git *stdin* while reading all it writes, as ``communicate`` does without the wait."""
+    assert process.stdout is not None and process.stderr is not None
+
+    async def feed() -> None:
+        if process.stdin is None:
+            return
+        with suppress(BrokenPipeError, ConnectionResetError):
+            process.stdin.write(stdin or b"")
+            await process.stdin.drain()
+        process.stdin.close()
+
+    stdout, stderr, _ = await asyncio.gather(process.stdout.read(), process.stderr.read(), feed())
+    return stdout, stderr
+
+
+async def _stop(process: asyncio.subprocess.Process, grace: float, index_lock: Path | None) -> None:
+    """Give git *grace* seconds to exit, then kill it, never waiting long on the loop to say so.
+
+    A git killed while it held *index_lock* never removes it, which would fail every later
+    capture and restore, so the lock goes once the killed git is gone.
+    """
+    if await _exited(process, grace) is None:
+        with suppress(ProcessLookupError):
+            process.kill()
+        if await _exited(process, _KILL_WAIT_SECONDS) is not None and index_lock is not None:
+            index_lock.unlink(missing_ok=True)
+
+
+async def _exited(process: asyncio.subprocess.Process, seconds: float) -> int | None:
+    """The exit code the loop reports within *seconds*, or else the kernel's."""
+    with suppress(TimeoutError):
+        return await asyncio.wait_for(process.wait(), seconds)
+    return _reaped(process)
+
+
+def _reaped(process: asyncio.subprocess.Process) -> int | None:
+    """Reap the child if it has exited and return its code, or ``None`` while it runs."""
+    try:
+        pid, status = os.waitpid(process.pid, os.WNOHANG)
+    except ChildProcessError:
+        # The loop reaped it in the meantime.
+        return process.returncode
+    return None if pid == 0 else os.waitstatus_to_exitcode(status)
 
 
 def _subcommand(arguments: tuple[str, ...]) -> str:
