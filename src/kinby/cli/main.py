@@ -11,13 +11,13 @@ import shlex
 import signal
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TextIO
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -27,6 +27,7 @@ from kinby.cli.contract_socket import TOKEN_VARIABLE, InsecureContractUrl, contr
 from kinby.cli.hub_adopt import adopt_on_hub
 from kinby.cli.hub_reads import read_on_hub
 from kinby.cli.hub_update import update_on_hub
+from kinby.cli.reminders import cancel_reminder, create_reminder, show_reminders, update_reminder
 from kinby.cli.repl import render_event, run_repl
 from kinby.cli.routines import show_routines
 from kinby.contracts import (
@@ -45,6 +46,10 @@ from kinby.contracts import (
     ErrorCode,
     ErrorEnvelope,
     ModelCallMismatch,
+    ReminderCancelCommand,
+    ReminderCreateCommand,
+    ReminderListCommand,
+    ReminderUpdateCommand,
     ReportedRun,
     RoutineName,
     RoutinePayload,
@@ -474,9 +479,11 @@ def _show_thread(state_dir: Path, thread_id: UUID) -> int:
 
 @asynccontextmanager
 async def _instance_session(
-    instance: Instance, model_override: str | None = None
+    instance: Instance,
+    model_override: str | None = None,
+    clock: Callable[[], datetime] = utc_now,
 ) -> AsyncIterator[ContractClient]:
-    runtime = await boot_instance(instance, model_override=model_override)
+    runtime = await boot_instance(instance, model_override=model_override, clock=clock)
     client = _contract_client_for(runtime.dispatcher)
     try:
         yield client
@@ -827,6 +834,40 @@ async def _run_routine_command(
     return status
 
 
+def _reminder_call(
+    args: argparse.Namespace,
+) -> Callable[[ContractClient, TextIO, TextIO], Awaitable[int]]:
+    """The reminder method *args* asks for. Raises ValidationError when they make no command."""
+    match args.reminder_command:
+        case "list":
+            return partial(show_reminders, ReminderListCommand(closed=args.all))
+        case "create":
+            command = {"prompt": args.prompt, "title": args.title, "thread_id": args.thread}
+            return partial(
+                create_reminder, ReminderCreateCommand.model_validate(command | _times(args))
+            )
+        case "update":
+            command = {"id": args.reminder_id, "prompt": args.prompt, "title": args.title}
+            return partial(
+                update_reminder, ReminderUpdateCommand.model_validate(command | _times(args))
+            )
+        case _:
+            return partial(cancel_reminder, ReminderCancelCommand(id=args.reminder_id))
+
+
+def _times(args: argparse.Namespace) -> dict[str, str | None]:
+    return {"delay": args.delay, "at": args.at, "timezone": args.timezone}
+
+
+async def _call_reminder(
+    instance: Instance,
+    call: Callable[[ContractClient, TextIO, TextIO], Awaitable[int]],
+    clock: Callable[[], datetime],
+) -> int:
+    async with _instance_session(instance, clock=clock) as client:
+        return await call(client, sys.stdout, sys.stderr)
+
+
 def _read_routine_payload(path: Path) -> RoutinePayload:
     body = path.read_text(encoding="utf-8")
     try:
@@ -1066,6 +1107,42 @@ def main(
     routine_run.add_argument("name", help="routine name")
     routine_run.add_argument("--payload", type=Path, help="delivery payload file")
     _add_instance_selector(routine_run, "instance that owns the routine")
+    reminder_parser = subparsers.add_parser(
+        "reminder", help="list, create, update and cancel reminders"
+    )
+    reminder_subparsers = reminder_parser.add_subparsers(dest="reminder_command")
+    reminder_list = reminder_subparsers.add_parser("list", help="show pending reminders")
+    reminder_list.add_argument(
+        "--all",
+        "--include-closed",
+        dest="all",
+        action="store_true",
+        help="include fired, cancelled and failed reminders",
+    )
+    _add_instance_selector(reminder_list, "instance whose reminders to list")
+    reminder_create = reminder_subparsers.add_parser("create", help="schedule a reminder")
+    reminder_create.add_argument("prompt", help="what the reminder's turn is told when it fires")
+    reminder_create.add_argument("--title", help="title of the fresh thread it opens")
+    reminder_create.add_argument(
+        "--thread", type=UUID, help="thread to wake in (default: a fresh thread)"
+    )
+    reminder_update = reminder_subparsers.add_parser("update", help="change a pending reminder")
+    reminder_update.add_argument("reminder_id", type=UUID, help="reminder to change")
+    reminder_update.add_argument("--prompt", help="new prompt")
+    reminder_update.add_argument("--title", help="new title")
+    for parser_with_time, required in ((reminder_create, True), (reminder_update, False)):
+        time = parser_with_time.add_mutually_exclusive_group(required=required)
+        time.add_argument("--delay", help="how long from now it comes due, such as 30m or 1h30m")
+        time.add_argument(
+            "--at", help="ISO 8601 time it comes due, local to --timezone without an offset"
+        )
+        parser_with_time.add_argument(
+            "--timezone", help="IANA time zone (default: the instance's routines time zone)"
+        )
+        _add_instance_selector(parser_with_time, "instance that owns the reminder")
+    reminder_cancel = reminder_subparsers.add_parser("cancel", help="cancel a pending reminder")
+    reminder_cancel.add_argument("reminder_id", type=UUID, help="reminder to cancel")
+    _add_instance_selector(reminder_cancel, "instance that owns the reminder")
     memory_parser = subparsers.add_parser(
         "memory",
         help="search and open the instance's memory without changing it",
@@ -1256,6 +1333,16 @@ def main(
                             _run_routine(instance, RoutineName(args.name), args.payload)
                         )
                     return asyncio.run(_list_routines(instance))
+            case "reminder" if args.reminder_command is not None:
+                try:
+                    call = _reminder_call(args)
+                except ValidationError as exc:
+                    for error in exc.errors():
+                        print(error["msg"].removeprefix("Value error, "), file=sys.stderr)
+                    return 1
+                instance = _load_selected_instance(args)
+                with runtime_lock(instance.manifest.state_dir):
+                    return asyncio.run(_call_reminder(instance, call, now))
             case "memory" if args.memory_command is not None:
                 attempt = session_attempt()
                 if args.instance_directory is None and attempt and reads_owner_memory():

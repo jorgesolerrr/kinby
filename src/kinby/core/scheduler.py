@@ -320,6 +320,8 @@ class Scheduler:
         return self._reminders.list(command)
 
     async def create_reminder(self, command: ReminderCreateCommand) -> ReminderSummary:
+        if command.thread_id is not None:
+            self._turns.require_thread(command.thread_id)
         reminder = self._reminders.create(
             command, zone=self._instance.manifest.routines.timezone, now=self._clock()
         )

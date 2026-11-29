@@ -318,7 +318,7 @@ def test_the_repl_fires_a_due_routine_while_it_waits(tmp_path, monkeypatch) -> N
     )
     clock = FakeClock(datetime(2026, 9, 6, 9, tzinfo=UTC))
 
-    async def boot_with_clock(instance, *, model_override=None):
+    async def boot_with_clock(instance, *, model_override=None, **_):
         runtime = await boot_instance(
             instance,
             model_override=model_override,
@@ -432,7 +432,7 @@ def test_serve_interrupts_a_running_routine_and_drains_its_recap(
             recap,
         )
 
-    async def boot_with_clock(instance, *, model_override=None):
+    async def boot_with_clock(instance, *, model_override=None, **_):
         runtime = await boot_instance(
             instance,
             model_override=model_override,
