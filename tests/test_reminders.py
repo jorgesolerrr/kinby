@@ -33,7 +33,8 @@ from kinby.core.reminders import ReminderStore
 from kinby.core.scheduler import SchedulerConfig
 from kinby.instance import Budgets, Instance, load_instance
 from tests.helpers import every_event, fixed_permission_ceiling, fixed_turn_preparation
-from tests.test_routines import instance_at
+from tests.test_routine_grants import CallingModel, answer, news_instance, next_stop
+from tests.test_routines import instance_at, signal_runtime
 from tests.test_scheduler import FakeClock, ScriptedRunner, call, runtime
 
 NOW = datetime(2026, 11, 28, 9, tzinfo=UTC)
@@ -639,5 +640,26 @@ def test_a_reminder_waits_while_its_thread_compacts(tmp_path: Path) -> None:
         ]
         assert fired.status is ReminderStatus.FIRED
         assert fired.fired_thread_id == thread.id
+
+    asyncio.run(scenario())
+
+
+def test_a_reminder_turn_parked_on_an_approval_resumes_once_answered(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = news_instance(tmp_path)
+        dispatcher, _ = signal_runtime(instance, CallingModel("post"), clock=clock)
+        await created(dispatcher, delay="1m")
+
+        clock.now = NOW + timedelta(minutes=1)
+        await dispatcher.scheduler.tick()
+        [fired] = await listed(dispatcher, closed=True)
+        assert fired.fired_thread_id is not None
+        parked = await next_stop(dispatcher, fired.fired_thread_id)
+        answered = await answer(dispatcher, parked, "approve")
+        assert not isinstance(answered, ErrorEnvelope), answered
+        closed = await next_stop(dispatcher, fired.fired_thread_id, parked.sequence)
+
+        assert isinstance(closed.payload, TurnCompleted), closed.payload
 
     asyncio.run(scenario())
