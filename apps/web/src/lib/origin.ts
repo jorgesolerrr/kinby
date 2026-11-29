@@ -11,5 +11,7 @@ export function originLabel(origin: TurnBlock["startedBy"]): string {
       return `Factory ${origin.factory} · ${origin.step}`
     case "home-instance":
       return "Home instance"
+    case "reminder":
+      return "Reminder"
   }
 }

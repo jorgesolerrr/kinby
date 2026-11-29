@@ -172,6 +172,8 @@ export type PermissionMode = "read-only" | "ask" | "auto" | "full-access";
  */
 export type GateAction = "allow" | "ask" | "deny";
 export type PromptName = "behavior" | "recap";
+export type ReminderTurnOutcome = "completed" | "failed" | "interrupted";
+export type ReminderStatus = "pending" | "fired" | "cancelled" | "failed";
 export type RoutineRunOutcome = "running" | "parked" | "work" | "no-work" | "failed" | "interrupted";
 export type RoutineNoticeKind = "first-failure" | "disabled";
 export type SignalAuth = "token" | "hmac-sha256";
@@ -182,6 +184,7 @@ export type SkillTier = "instance" | "kinby" | "workspace";
 export type StatsBucketSize = "day" | "week";
 export type TurnClosingKind = "completed" | "failed" | "interrupted";
 export type RoutineTrigger = "scheduled" | "manual" | "catch-up" | "signal";
+export type ReminderTrigger = "scheduled" | "catch-up";
 export type CompletionOutcome = "work" | "no-work";
 export type TurnVerdict = "good" | "bad";
 export type HookName = string;
@@ -762,6 +765,22 @@ export interface Contract {
     "prompt.set": {
       command: PromptSetCommand;
       result: PromptResult;
+    };
+    "reminder.cancel": {
+      command: ReminderCancelCommand;
+      result: ReminderSummary;
+    };
+    "reminder.create": {
+      command: ReminderCreateCommand;
+      result: ReminderSummary;
+    };
+    "reminder.list": {
+      command: ReminderListCommand;
+      result: ReminderListResult;
+    };
+    "reminder.update": {
+      command: ReminderUpdateCommand;
+      result: ReminderSummary;
     };
     "routine.delete": {
       command: RoutineDeleteCommand;
@@ -3038,6 +3057,50 @@ export interface PromptSetCommand {
   hash: string;
   name: PromptName;
 }
+export interface ReminderCancelCommand {
+  id: string;
+}
+export interface ReminderSummary {
+  completed_at?: string | null;
+  created_at: string;
+  due_at: string;
+  failure_reason?: string | null;
+  fired_at?: string | null;
+  fired_thread_id?: string | null;
+  fired_turn_id?: string | null;
+  id: string;
+  local_due_at: string;
+  outcome?: ReminderTurnOutcome | null;
+  prompt: string;
+  status: ReminderStatus;
+  thread_id: string | null;
+  timezone: string;
+  title: string | null;
+}
+export interface ReminderCreateCommand {
+  at?: string | null;
+  delay?: string | null;
+  prompt: string;
+  timezone?: string | null;
+  title?: string | null;
+}
+export interface ReminderListCommand {
+  closed?: boolean;
+}
+export interface ReminderListResult {
+  reminders: ReminderSummary[];
+}
+/**
+ * Changes a pending reminder. What it leaves out stays as it was.
+ */
+export interface ReminderUpdateCommand {
+  at?: string | null;
+  delay?: string | null;
+  id: string;
+  prompt?: string | null;
+  timezone?: string | null;
+  title?: string | null;
+}
 export interface RoutineDeleteCommand {
   hash: string;
   name: string;
@@ -3377,7 +3440,7 @@ export interface TurnMetrics {
   memory_tokens: number;
   model: string | null;
   navigation?: Navigation;
-  origin: (UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin) | null;
+  origin: (UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin | ReminderOrigin) | null;
   outcome?: CompletionOutcome;
   output_tokens: number;
   profile_version?: string | null;
@@ -3442,6 +3505,15 @@ export interface FactoryRunOrigin {
  */
 export interface HomeInstanceOrigin {
   kind: "home-instance";
+}
+/**
+ * A reminder's firing. A catch-up fires late, after the instance was down when it came due.
+ */
+export interface ReminderOrigin {
+  kind: "reminder";
+  reminder_id: string;
+  scheduled_for: string;
+  trigger: ReminderTrigger;
 }
 export interface TurnRated {
   reason?: string | null;
@@ -3681,7 +3753,7 @@ export interface ThreadSummary {
   last_activity_at: string;
   mode: PermissionMode;
   mode_pinned: boolean;
-  origin: UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin;
+  origin: UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin | ReminderOrigin;
   status: ThreadStatus;
   title: string | null;
 }
@@ -4245,7 +4317,7 @@ export interface ModePinned {
 export interface TurnStarted {
   message: string;
   model: string;
-  origin?: UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin;
+  origin?: UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin | ReminderOrigin;
   permission_mode?: PermissionMode | null;
   profile_version?: string | null;
   prompt_version?: string | null;

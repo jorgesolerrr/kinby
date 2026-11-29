@@ -12,6 +12,7 @@ import type {
   FactoryRunListResult,
   FactoryRunOrigin,
   HomeInstanceOrigin,
+  ReminderOrigin,
   InstanceListResult,
   ItemFrame,
   Line,
@@ -152,7 +153,7 @@ test("stats.get carries each turn's origin, or null when the log has no start fo
   type Stats = Contract["methods"]["stats.get"]["result"]
 
   expectTypeOf<Stats["records"][number]["origin"]>().toEqualTypeOf<
-    UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin | null
+    UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin | ReminderOrigin | null
   >()
 })
 
@@ -219,11 +220,11 @@ test("thread.list takes a routine and pages by cursor", () => {
   expectTypeOf<List["result"]["cursor"]>().toEqualTypeOf<Cursor | null>()
 })
 
-test("each listed thread names its origin: the user, a routine run, a factory run's step, or the home instance", () => {
+test("each listed thread names its origin: the user, a routine run, a factory run's step, the home instance, or a reminder", () => {
   type Listed = Contract["methods"]["thread.list"]["result"]["threads"][number]
 
   expectTypeOf<Listed["origin"]>().toEqualTypeOf<
-    UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin
+    UserOrigin | RoutineOrigin | FactoryRunOrigin | HomeInstanceOrigin | ReminderOrigin
   >()
 })
 

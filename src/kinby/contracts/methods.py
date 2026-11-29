@@ -199,6 +199,12 @@ from kinby.contracts.models import (
     PromptGetCommand,
     PromptResult,
     PromptSetCommand,
+    ReminderCancelCommand,
+    ReminderCreateCommand,
+    ReminderListCommand,
+    ReminderListResult,
+    ReminderSummary,
+    ReminderUpdateCommand,
     RoutineDeleteCommand,
     RoutineDeleteResult,
     RoutineFile,
@@ -485,6 +491,18 @@ THREAD_ASK = Method("thread.ask", Scope.INSTANCE_LIFECYCLE, ThreadAskCommand, Ac
 
 ROUTINE_LIST = Method("routine.list", Scope.INSTANCE_READ, RoutineListCommand, RoutineListResult)
 ROUTINE_RUN = Method("routine.run", Scope.INSTANCE_ADMIN, RoutineRunCommand, AcceptedResult)
+REMINDER_LIST = Method(
+    "reminder.list", Scope.INSTANCE_READ, ReminderListCommand, ReminderListResult
+)
+REMINDER_CREATE = Method(
+    "reminder.create", Scope.INSTANCE_ADMIN, ReminderCreateCommand, ReminderSummary
+)
+REMINDER_UPDATE = Method(
+    "reminder.update", Scope.INSTANCE_ADMIN, ReminderUpdateCommand, ReminderSummary
+)
+REMINDER_CANCEL = Method(
+    "reminder.cancel", Scope.INSTANCE_ADMIN, ReminderCancelCommand, ReminderSummary
+)
 ROUTINE_READ = Method("routine.read", Scope.INSTANCE_READ, RoutineReadCommand, RoutineFile)
 ROUTINE_WRITE = Method("routine.write", Scope.INSTANCE_ADMIN, RoutineWriteCommand, RoutineFile)
 ROUTINE_SET_ENABLED = Method(
@@ -957,6 +975,10 @@ METHODS = (
     THREAD_ASK,
     ROUTINE_LIST,
     ROUTINE_RUN,
+    REMINDER_LIST,
+    REMINDER_CREATE,
+    REMINDER_UPDATE,
+    REMINDER_CANCEL,
     ROUTINE_READ,
     ROUTINE_WRITE,
     ROUTINE_SET_ENABLED,

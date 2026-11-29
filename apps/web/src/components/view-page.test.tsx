@@ -30,10 +30,24 @@ async function openPage(shown: View) {
   const caller = stubCaller({ "view.errors.set": () => shown })
   const page = render(<ViewPage client={{ ...caller, ...subscriber }} viewId="applications" />)
   const [subscription] = subscriber.subscriptions
+  const loaded = shown.page === null ? Promise.resolve() : frameLoaded()
   await act(async () => subscription.deliver(shown))
-  // jsdom loads a frame a task after inserting it.
-  await act(() => new Promise((resolve) => setTimeout(resolve)))
+  // jsdom loads a frame some tasks after inserting it, later on a busy machine.
+  await act(() => loaded)
   return { subscription, page, calls: caller.calls }
+}
+
+/** Settles once a frame has loaded and its `onLoad` has run. */
+function frameLoaded(): Promise<void> {
+  return new Promise((resolve) => {
+    const heard = (event: Event) => {
+      if (!(event.target instanceof HTMLIFrameElement)) return
+      document.removeEventListener("load", heard, true)
+      resolve()
+    }
+    // Load does not bubble, so only a capture listener hears it, before the frame's own.
+    document.addEventListener("load", heard, true)
+  })
 }
 
 function frame(): HTMLIFrameElement {

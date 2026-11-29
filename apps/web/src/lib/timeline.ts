@@ -31,6 +31,7 @@ export interface TurnBlock {
     | { kind: "routine"; name: string }
     | { kind: "factory-run"; factory: string; step: string }
     | { kind: "home-instance" }
+    | { kind: "reminder" }
   startedAt: string
   /** The day it started, `YYYY-MM-DD` in the browser's time zone. */
   startedOn: string
@@ -408,6 +409,8 @@ function startedBy(origin: TurnStarted["origin"]): TurnBlock["startedBy"] {
       return { kind: "factory-run", factory: origin.factory, step: origin.step }
     case "home-instance":
       return { kind: "home-instance" }
+    case "reminder":
+      return { kind: "reminder" }
     default:
       return { kind: "user" }
   }

@@ -28,6 +28,10 @@ from kinby.contracts import (
     PROFILE_SET,
     PROMPT_GET,
     PROMPT_SET,
+    REMINDER_CANCEL,
+    REMINDER_CREATE,
+    REMINDER_LIST,
+    REMINDER_UPDATE,
     ROUTINE_DELETE,
     ROUTINE_GRANT_ADD,
     ROUTINE_GRANT_LIST,
@@ -469,6 +473,10 @@ def build_dispatcher(
     if scheduler is not None:
         dispatcher.register(ROUTINE_LIST, scheduler.list)
         dispatcher.register(ROUTINE_RUN, scheduler.run)
+        dispatcher.register(REMINDER_LIST, scheduler.list_reminders)
+        dispatcher.register(REMINDER_CREATE, scheduler.create_reminder)
+        dispatcher.register(REMINDER_UPDATE, scheduler.update_reminder)
+        dispatcher.register(REMINDER_CANCEL, scheduler.cancel_reminder)
     if turn_service is not None:
         dispatcher.register(THREAD_TURN_START, turn_service.start)
         dispatcher.register(THREAD_ASK, turn_service.ask)

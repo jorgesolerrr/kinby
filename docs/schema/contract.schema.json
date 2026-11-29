@@ -8609,6 +8609,371 @@
       "title": "RecreateReason",
       "type": "string"
     },
+    "ReminderCancelCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ReminderCancelCommand",
+      "type": "object"
+    },
+    "ReminderCreateCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "delay": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "prompt": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "timezone": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "title": "ReminderCreateCommand",
+      "type": "object"
+    },
+    "ReminderListCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "title": "ReminderListCommand",
+      "type": "object"
+    },
+    "ReminderListResult": {
+      "additionalProperties": false,
+      "properties": {
+        "reminders": {
+          "items": {
+            "$ref": "#/$defs/ReminderSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reminders"
+      ],
+      "title": "ReminderListResult",
+      "type": "object"
+    },
+    "ReminderOrigin": {
+      "additionalProperties": false,
+      "description": "A reminder's firing. A catch-up fires late, after the instance was down when it came due.",
+      "properties": {
+        "kind": {
+          "const": "reminder",
+          "default": "reminder",
+          "type": "string"
+        },
+        "reminder_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "scheduled_for": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "trigger": {
+          "$ref": "#/$defs/ReminderTrigger"
+        }
+      },
+      "required": [
+        "reminder_id",
+        "scheduled_for",
+        "trigger",
+        "kind"
+      ],
+      "title": "ReminderOrigin",
+      "type": "object"
+    },
+    "ReminderStatus": {
+      "enum": [
+        "pending",
+        "fired",
+        "cancelled",
+        "failed"
+      ],
+      "title": "ReminderStatus",
+      "type": "string"
+    },
+    "ReminderSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "completed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "due_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "failure_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fired_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fired_thread_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fired_turn_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "local_due_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReminderTurnOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ReminderStatus"
+        },
+        "thread_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "prompt",
+        "title",
+        "thread_id",
+        "due_at",
+        "local_due_at",
+        "timezone",
+        "created_at",
+        "status"
+      ],
+      "title": "ReminderSummary",
+      "type": "object"
+    },
+    "ReminderTrigger": {
+      "enum": [
+        "scheduled",
+        "catch-up"
+      ],
+      "title": "ReminderTrigger",
+      "type": "string"
+    },
+    "ReminderTurnOutcome": {
+      "enum": [
+        "completed",
+        "failed",
+        "interrupted"
+      ],
+      "title": "ReminderTurnOutcome",
+      "type": "string"
+    },
+    "ReminderUpdateCommand": {
+      "additionalProperties": false,
+      "description": "Changes a pending reminder. What it leaves out stays as it was.",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "delay": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "timezone": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ReminderUpdateCommand",
+      "type": "object"
+    },
     "ReplyStatus": {
       "description": "What came of a reply.",
       "enum": [
@@ -11925,6 +12290,7 @@
             "mapping": {
               "factory-run": "#/$defs/FactoryRunOrigin",
               "home-instance": "#/$defs/HomeInstanceOrigin",
+              "reminder": "#/$defs/ReminderOrigin",
               "routine": "#/$defs/RoutineOrigin",
               "user": "#/$defs/UserOrigin"
             },
@@ -11942,6 +12308,9 @@
             },
             {
               "$ref": "#/$defs/HomeInstanceOrigin"
+            },
+            {
+              "$ref": "#/$defs/ReminderOrigin"
             }
           ]
         },
@@ -13054,6 +13423,7 @@
                 "mapping": {
                   "factory-run": "#/$defs/FactoryRunOrigin",
                   "home-instance": "#/$defs/HomeInstanceOrigin",
+                  "reminder": "#/$defs/ReminderOrigin",
                   "routine": "#/$defs/RoutineOrigin",
                   "user": "#/$defs/UserOrigin"
                 },
@@ -13071,6 +13441,9 @@
                 },
                 {
                   "$ref": "#/$defs/HomeInstanceOrigin"
+                },
+                {
+                  "$ref": "#/$defs/ReminderOrigin"
                 }
               ]
             },
@@ -13231,6 +13604,7 @@
             "mapping": {
               "factory-run": "#/$defs/FactoryRunOrigin",
               "home-instance": "#/$defs/HomeInstanceOrigin",
+              "reminder": "#/$defs/ReminderOrigin",
               "routine": "#/$defs/RoutineOrigin",
               "user": "#/$defs/UserOrigin"
             },
@@ -13248,6 +13622,9 @@
             },
             {
               "$ref": "#/$defs/HomeInstanceOrigin"
+            },
+            {
+              "$ref": "#/$defs/ReminderOrigin"
             }
           ]
         },
@@ -16852,6 +17229,70 @@
           ],
           "type": "object"
         },
+        "reminder.cancel": {
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/ReminderCancelCommand"
+            },
+            "result": {
+              "$ref": "#/$defs/ReminderSummary"
+            }
+          },
+          "required": [
+            "command",
+            "result"
+          ],
+          "type": "object"
+        },
+        "reminder.create": {
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/ReminderCreateCommand"
+            },
+            "result": {
+              "$ref": "#/$defs/ReminderSummary"
+            }
+          },
+          "required": [
+            "command",
+            "result"
+          ],
+          "type": "object"
+        },
+        "reminder.list": {
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/ReminderListCommand"
+            },
+            "result": {
+              "$ref": "#/$defs/ReminderListResult"
+            }
+          },
+          "required": [
+            "command",
+            "result"
+          ],
+          "type": "object"
+        },
+        "reminder.update": {
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/ReminderUpdateCommand"
+            },
+            "result": {
+              "$ref": "#/$defs/ReminderSummary"
+            }
+          },
+          "required": [
+            "command",
+            "result"
+          ],
+          "type": "object"
+        },
         "routine.delete": {
           "additionalProperties": false,
           "properties": {
@@ -18125,6 +18566,10 @@
         "thread.ask",
         "routine.list",
         "routine.run",
+        "reminder.list",
+        "reminder.create",
+        "reminder.update",
+        "reminder.cancel",
         "routine.read",
         "routine.write",
         "routine.set_enabled",

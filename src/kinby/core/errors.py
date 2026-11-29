@@ -50,6 +50,16 @@ class RoutineRefused(CoreError):
     code = ErrorCode.INVALID_ARGUMENT
 
 
+class ReminderNotFound(CoreError):
+    code = ErrorCode.NOT_FOUND
+
+
+class ReminderRefused(CoreError):
+    """The reminder's time is not one it can come due at, or it is no longer pending."""
+
+    code = ErrorCode.INVALID_ARGUMENT
+
+
 class SkillNotFound(CoreError):
     code = ErrorCode.NOT_FOUND
 

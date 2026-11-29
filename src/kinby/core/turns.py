@@ -709,6 +709,29 @@ class Turns:
             lambda: self._store.create(title).id, message, origin, uuid4(), skills=skills
         )
 
+    async def wake_claimed(
+        self,
+        thread_id: UUID | None,
+        title: str | None,
+        message: str,
+        origin: Origin,
+        claim: Callable[[UUID, UUID], None],
+    ) -> AcceptedResult:
+        """Wake the thread, or a fresh one titled *title*, once *claim* takes the turn's thread
+        and id. A turn refused before it starts leaves *claim* uncalled."""
+        self.require_available()
+        if thread_id is not None:
+            self.require_thread(thread_id)
+            self._require_idle(thread_id)
+        turn_id = uuid4()
+
+        def claimed() -> UUID:
+            woken = self._store.create(title).id if thread_id is None else thread_id
+            claim(woken, turn_id)
+            return woken
+
+        return await self._wake(claimed, message, origin, turn_id)
+
     async def _wake(
         self,
         thread: Callable[[], UUID],
@@ -983,13 +1006,13 @@ class Turns:
         if not self._idle(thread_id):
             raise _thread_busy(thread_id)
 
+    def busy_threads(self) -> set[UUID]:
+        """Each thread a turn runs, waits or is being started on, or that something else, such
+        as a compaction, holds."""
+        return {*self._claims, *self._live(), *self._parked()}
+
     def _idle(self, thread_id: UUID) -> bool:
-        """Whether no turn on the thread runs, waits, or is being started, and nothing else
-        holds the thread."""
-        running = self._running.get(thread_id)
-        active = running is not None and not running.task.done()
-        parked = parked_on(self._log.thread_events(thread_id))
-        return thread_id not in self._claims and not active and parked is None
+        return thread_id not in self.busy_threads()
 
     def _release_claim(
         self,

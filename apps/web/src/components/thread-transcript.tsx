@@ -32,7 +32,7 @@ import {
   type TurnBlock,
   type ViewStep,
 } from "@/lib/timeline"
-import { FactoryIcon, HouseIcon, RepeatIcon, type LucideIcon } from "lucide-react"
+import { BellIcon, FactoryIcon, HouseIcon, RepeatIcon, type LucideIcon } from "lucide-react"
 
 export function Transcript({
   turns,
@@ -113,6 +113,7 @@ const STARTED_BY_ICONS: Record<Exclude<TurnBlock["startedBy"]["kind"], "user">, 
   routine: RepeatIcon,
   "factory-run": FactoryIcon,
   "home-instance": HouseIcon,
+  reminder: BellIcon,
 }
 
 /**

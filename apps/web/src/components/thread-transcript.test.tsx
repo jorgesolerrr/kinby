@@ -254,6 +254,17 @@ describe("a thread's panel", () => {
       expect(screen.getByText(/^Home instance ·/)).toBeDefined()
     })
 
+    it("says a reminder started the turn", async () => {
+      await opened({
+        kind: "reminder",
+        reminder_id: "a7f3c2e0-0000-4000-8000-000000000001",
+        scheduled_for: "2026-11-28T09:30:00Z",
+        trigger: "catch-up",
+      })
+
+      expect(screen.getByText(/^Reminder ·/)).toBeDefined()
+    })
+
     it("says a factory run started the turn", async () => {
       await opened({ kind: "factory-run", factory: "software", run_id: "r1", step: "implement" })
 

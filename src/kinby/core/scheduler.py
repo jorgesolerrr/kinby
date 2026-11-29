@@ -1,4 +1,5 @@
-"""Schedule routine wakes from their files and canonical turn history."""
+"""Schedule routine wakes from their files and canonical turn history, and reminder wakes from
+the instance database."""
 
 from __future__ import annotations
 
@@ -22,6 +23,14 @@ from kinby.contracts import (
     DeliveryArrival,
     DeliveryId,
     NotificationRaised,
+    ReminderCancelCommand,
+    ReminderCreateCommand,
+    ReminderListCommand,
+    ReminderListResult,
+    ReminderOrigin,
+    ReminderSummary,
+    ReminderTrigger,
+    ReminderUpdateCommand,
     RoutineFailureHandled,
     RoutineFailuresReset,
     RoutineListCommand,
@@ -47,6 +56,7 @@ from kinby.core.errors import (
     RoutineNotFound,
 )
 from kinby.core.events import EventLog
+from kinby.core.reminders import ReminderStore
 from kinby.core.routine_history import (
     ROUTINE_EVENTS,
     PendingDelivery,
@@ -140,6 +150,7 @@ class Scheduler:
         self._log = log
         self._store = store
         self._turns = turns
+        self._reminders = ReminderStore(self._instance.manifest.state_dir, log)
         self._armed: dict[RoutineName, ArmedRoutine] = {}
         self._pass = asyncio.Lock()
         self._changed = asyncio.Event()
@@ -221,12 +232,12 @@ class Scheduler:
             else:
                 # A live routine fires once its run ends, whose close schedules the next pass.
                 live = self._turns.live_routines()
+                due = [armed.time for name, armed in self._armed.items() if name not in live]
+                reminder = self._reminders.next_due(self._turns.busy_threads())
+                if reminder is not None:
+                    due.append(reminder)
                 delay = min(
-                    (
-                        max(0.0, (armed.time - self._clock()).total_seconds())
-                        for name, armed in self._armed.items()
-                        if name not in live
-                    ),
+                    (max(0.0, (time - self._clock()).total_seconds()) for time in due),
                     default=60.0,
                 )
                 delay = min(delay, 60.0)
@@ -304,6 +315,28 @@ class Scheduler:
             )
         return RoutineListResult(routines=result, warnings=warnings)
 
+    async def list_reminders(self, command: ReminderListCommand) -> ReminderListResult:
+        return self._reminders.list(command)
+
+    async def create_reminder(self, command: ReminderCreateCommand) -> ReminderSummary:
+        reminder = self._reminders.create(
+            command, zone=self._instance.manifest.routines.timezone, now=self._clock()
+        )
+        self.schedule()
+        return reminder
+
+    async def update_reminder(self, command: ReminderUpdateCommand) -> ReminderSummary:
+        reminder = self._reminders.update(
+            command, zone=self._instance.manifest.routines.timezone, now=self._clock()
+        )
+        self.schedule()
+        return reminder
+
+    async def cancel_reminder(self, command: ReminderCancelCommand) -> ReminderSummary:
+        reminder = self._reminders.cancel(command)
+        self.schedule()
+        return reminder
+
     async def run(self, command: RoutineRunCommand) -> AcceptedResult:
         # Before the payload is persisted: a manual run is new work, whatever it carries.
         self._turns.require_admitting()
@@ -354,6 +387,25 @@ class Scheduler:
             )
         return accepted
 
+    async def _fire_reminder(self, reminder: ReminderSummary) -> AcceptedResult:
+        trigger = (
+            ReminderTrigger.CATCH_UP
+            if reminder.due_at < self._started_at
+            else ReminderTrigger.SCHEDULED
+        )
+        origin = ReminderOrigin(
+            reminder_id=reminder.id, scheduled_for=reminder.due_at, trigger=trigger
+        )
+        return await self._turns.wake_claimed(
+            reminder.thread_id,
+            reminder.title,
+            reminder.prompt,
+            origin,
+            lambda thread_id, turn_id: self._reminders.claim(
+                reminder.id, thread_id, turn_id, self._clock()
+            ),
+        )
+
     def _reread_manifest(self) -> None:
         """Take the routines timezone from kinby.toml as it is now, or keep the last valid one."""
         try:
@@ -400,9 +452,15 @@ class Scheduler:
                 and armed.time <= self._clock()
             ]
             scheduled = min(due, key=lambda item: item[0]) if due else None
-            if delivery is None and scheduled is None:
-                return
-            if delivery is not None and (
+            reminder = self._reminders.next_ready(self._clock(), self._turns.busy_threads())
+            waiting = [] if delivery is None else [delivery.delivery.received_at]
+            if scheduled is not None:
+                waiting.append(scheduled[0])
+            rearm = fired = None
+            if reminder is not None and all(reminder.due_at < time for time in waiting):
+                firing = self._fire_reminder(reminder)
+                fired = reminder.id
+            elif delivery is not None and (
                 scheduled is None or delivery.delivery.received_at <= scheduled[0]
             ):
                 stage = any(
@@ -413,7 +471,6 @@ class Scheduler:
                     update={"trigger": RoutineTrigger.SIGNAL, "dreaming_stage": stage}
                 )
                 firing = self._start(delivery, origin)
-                rearm = None
             elif scheduled is not None:
                 _, routine, armed = scheduled
                 trigger = (
@@ -429,7 +486,10 @@ class Scheduler:
                 await firing
             except InstanceBusy, InstanceDraining:
                 return
-            except BudgetExceeded, ModelUnpriced:
+            except (BudgetExceeded, ModelUnpriced) as refusal:
+                # Held until the budget renews, it would fire stale hours later (ADR 0136).
+                if fired is not None:
+                    self._reminders.fail(fired, str(refusal))
                 if rearm is not None:
                     name, armed = rearm
                     self._armed[name] = ArmedRoutine(
