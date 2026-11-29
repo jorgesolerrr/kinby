@@ -517,10 +517,11 @@ def in_thread(instance: Instance, thread_id: UUID, delay: str = "5m") -> Reminde
     """A reminder made in a turn of the thread, which wakes back into it."""
     store = ReminderStore(instance.manifest.state_dir, EventLog(instance.manifest.state_dir))
     return store.create(
-        ReminderCreateCommand(prompt="Check the deploy.", delay=ReminderDelay(delay)),
+        ReminderCreateCommand(
+            prompt="Check the deploy.", delay=ReminderDelay(delay), thread_id=thread_id
+        ),
         zone=instance.manifest.routines.timezone,
         now=NOW,
-        thread_id=thread_id,
     )
 
 

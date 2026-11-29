@@ -62,11 +62,15 @@ def reminder_tools(clock: Callable[[], datetime] = utc_now) -> tuple[Tool, ...]:
         with _store(context) as store:
             reminder = store.create(
                 ReminderCreateCommand(
-                    prompt=prompt, title=title, delay=delay, at=at, timezone=timezone
+                    prompt=prompt,
+                    title=title,
+                    delay=delay,
+                    at=at,
+                    timezone=timezone,
+                    thread_id=None if new_thread else context.thread_id,
                 ),
                 zone=context.instance.manifest.routines.timezone,
                 now=clock(),
-                thread_id=None if new_thread else context.thread_id,
             )
         return reminder.model_dump_json(exclude_none=True)
 
