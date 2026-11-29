@@ -3081,6 +3081,7 @@ export interface ReminderCreateCommand {
   at?: string | null;
   delay?: string | null;
   prompt: string;
+  thread_id?: string | null;
   timezone?: string | null;
   title?: string | null;
 }

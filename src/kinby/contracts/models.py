@@ -2801,6 +2801,8 @@ class ReminderCreateCommand(ContractModel):
     #: The IANA time zone a local ``at`` reads in and the reminder shows in. Defaults to the
     #: instance's routines time zone.
     timezone: str | None = None
+    #: The thread it wakes in. None opens a fresh one.
+    thread_id: UUID | None = None
 
     @model_validator(mode="after")
     def _one_time(self) -> Self:
