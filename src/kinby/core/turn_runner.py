@@ -78,7 +78,7 @@ from kinby.contracts import (
     is_turn_closing,
 )
 from kinby.core.budgets import DAILY_COST_EVENTS, DailyBudget, daily_cost
-from kinby.core.clock import utc_today
+from kinby.core.clock import utc_now
 from kinby.core.context_breakdown import context_rows
 from kinby.core.errors import (
     BudgetExceeded,
@@ -533,7 +533,7 @@ class LangGraphRunner:
         model_factory: ModelFactory = init_chat_model,
         model_override: str | None = None,
         gate_policy: GatePolicy | None = None,
-        today: Callable[[], date] = utc_today,
+        clock: Callable[[], datetime] = utc_now,
         tokenizer: Tokenizer | None = None,
         browser: BrowserService | None = None,
         memory_delivery: MemoryDelivery = MemoryDelivery.NONE,
@@ -560,7 +560,7 @@ class LangGraphRunner:
         self._model_override = model_override
         self._gate_policy_override = gate_policy
         self._gate_policy = gate_policy if gate_policy is not None else SHIPPED_POLICY
-        self._today = today
+        self._clock = clock
         self._tokenizer = tokenizer
         self._browser = browser if browser is not None else HubBrowser()
         self._memory_delivery = memory_delivery
@@ -639,7 +639,10 @@ class LangGraphRunner:
         if self._workbench_skills is not None:
             memory = () if self._owner_memory is None else owner_memory_tools(self._owner_memory)
             return (skill_tool(skills), view_write, *browser_tools(self._instance), *memory)
-        return core_tools(self._instance, skills, today=self._today)
+        return core_tools(self._instance, skills, clock=self._clock)
+
+    def _today(self) -> date:
+        return self._clock().date()
 
     def routine_mode(self, name: RoutineName) -> PermissionMode | None:
         routine = self._routine(name)

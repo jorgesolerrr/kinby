@@ -418,7 +418,7 @@ def test_serve_interrupts_a_running_routine_and_drains_its_recap(
     clock = FakeClock(datetime.now(UTC) - timedelta(minutes=1))
     booted = ThreadEvent()
 
-    async def scripted_turns(instance, *, event_log, model_override=None):
+    async def scripted_turns(instance, *, event_log, model_override=None, clock=None):
         recap = RecapWriter(
             event_log,
             GraphStore(instance.path),

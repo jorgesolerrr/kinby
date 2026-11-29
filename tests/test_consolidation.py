@@ -4,7 +4,7 @@ import random
 import threading
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Self
 from uuid import uuid4
@@ -184,7 +184,10 @@ async def _fire(
         return model
 
     runner = LangGraphRunner(
-        instance, event_log=log, model_factory=model_factory, today=lambda: _DAY
+        instance,
+        event_log=log,
+        model_factory=model_factory,
+        clock=lambda: datetime.combine(_DAY, time(), UTC),
     )
     turns = Turns(
         store, log, runner, runner.prepare_for_turn, runner.permission_ceiling, after_turn

@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Self
 
@@ -27,15 +27,15 @@ from tests.helpers import GRAPH_EVENT_TIMEOUT, every_event, thread_events
 _FIXED_TODAY = date(2026, 8, 28)
 
 
-def _fixed_today() -> date:
-    return _FIXED_TODAY
+def _fixed_clock() -> datetime:
+    return datetime(2026, 8, 28, 12, tzinfo=UTC)
 
 
-class MutableDate:
-    current = date(2026, 8, 28)
+class MutableClock:
+    current = datetime(2026, 8, 28, 12, tzinfo=UTC)
 
     @classmethod
-    def today(cls) -> date:
+    def now(cls) -> datetime:
         return cls.current
 
 
@@ -103,7 +103,7 @@ def test_model_receives_prompt_sections_in_order_with_environment_last(
         runner = LangGraphRunner(
             instance,
             model_factory=lambda _: model,
-            today=_fixed_today,
+            clock=_fixed_clock,
         )
         dispatcher = build_dispatcher(
             instance.manifest.state_dir,
@@ -140,6 +140,7 @@ def test_model_receives_prompt_sections_in_order_with_environment_last(
             "persona name: Ada\n"
             f"workspace path: {instance.manifest.workspace.path}\n"
             "main model: openai:gpt-5\n"
+            "timezone: UTC\n"
             "date: 2026-08-28"
         )
 
@@ -231,7 +232,7 @@ def test_turn_prompt_version_does_not_change_with_the_date(
             instance,
             event_log=event_log,
             model_factory=lambda _: model,
-            today=MutableDate.today,
+            clock=MutableClock.now,
         )
         dispatcher = build_dispatcher(
             instance.manifest.state_dir,
@@ -242,10 +243,10 @@ def test_turn_prompt_version_does_not_change_with_the_date(
                 runner,
             ),
         )
-        MutableDate.current = date(2026, 8, 28)
+        MutableClock.current = datetime(2026, 8, 28, 12, tzinfo=UTC)
 
         await _start_turn(dispatcher, "First")
-        MutableDate.current = date(2026, 8, 29)
+        MutableClock.current = datetime(2026, 8, 29, 12, tzinfo=UTC)
         await _start_turn(dispatcher, "Second")
 
         versions = [
@@ -274,7 +275,7 @@ def test_prepared_prompt_does_not_drift_before_the_model_runs(tmp_path: Path) ->
             instance,
             event_log=event_log,
             model_factory=lambda _: model,
-            today=_fixed_today,
+            clock=_fixed_clock,
         )
 
         def prepare_for_turn(routine: RoutineName | None) -> TurnPreparation:
@@ -326,7 +327,7 @@ def test_missing_optional_files_leave_core_sections(
         runner = LangGraphRunner(
             instance,
             model_factory=lambda _: model,
-            today=_fixed_today,
+            clock=_fixed_clock,
         )
         dispatcher = build_dispatcher(
             instance.manifest.state_dir,
@@ -355,8 +356,39 @@ def test_missing_optional_files_leave_core_sections(
             "instance id: bare\n"
             f"workspace path: {instance.manifest.workspace.path}\n"
             "main model: openai:gpt-5\n"
+            "timezone: UTC\n"
             "date: 2026-08-28"
         )
+
+    asyncio.run(scenario())
+
+
+def test_the_environment_names_the_instance_time_zone_and_no_time_of_day(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        instance_path = _instance_with_prompt_files(tmp_path)
+        with (instance_path / "kinby.toml").open("a", encoding="utf-8") as manifest:
+            manifest.write('\n[routines]\ntimezone = "Europe/Madrid"\n')
+        instance = load_instance(instance_path)
+        model = ScriptedModel()
+        runner = LangGraphRunner(
+            instance,
+            model_factory=lambda _: model,
+            clock=lambda: datetime(2026, 8, 28, 12, 34, tzinfo=UTC),
+        )
+        dispatcher = build_dispatcher(
+            instance.manifest.state_dir,
+            turns=TurnConfig(runner.prepare_for_turn, runner.permission_ceiling, runner),
+        )
+
+        await _start_turn(dispatcher, "Hello")
+
+        prompt = next(
+            message.text for message in model.calls[0] if isinstance(message, SystemMessage)
+        )
+        environment = prompt[prompt.index("# Environment") :]
+        assert "timezone: Europe/Madrid\n" in environment
+        assert "12:34" not in environment
+        assert "14:34" not in environment
 
     asyncio.run(scenario())
 

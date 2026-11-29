@@ -111,6 +111,7 @@ def _environment(instance: Instance, today: date) -> PromptSection:
             f"{persona}"
             f"workspace path: {manifest.workspace.path}\n"
             f"main model: {manifest.models.main}\n"
+            f"timezone: {manifest.routines.timezone.key}\n"
             f"date: {today.isoformat()}"
         ),
     )

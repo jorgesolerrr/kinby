@@ -513,8 +513,9 @@ async def turn_config(
     *,
     event_log: EventLog,
     model_override: str | None = None,
+    clock: Callable[[], datetime] = utc_now,
 ) -> TurnConfig:
-    """Build model turns from an instance, reloading its model at each turn."""
+    """Build model turns from an instance, reloading its model at each turn, on *clock*."""
     # LangGraph loads where an instance builds its turns, so `kinby hub` goes without it.
     from kinby.core.turn_runner import LangGraphRunner
 
@@ -525,6 +526,7 @@ async def turn_config(
         model_override=model_override,
         tokenizer=count_tokens,
         browser=browser,
+        clock=clock,
     )
     recap = RecapWriter(
         event_log,

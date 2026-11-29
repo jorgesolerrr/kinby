@@ -7,8 +7,9 @@ Draft a routine as `routines/<name>/ROUTINE.md` in the instance.
 The directory name is the routine name. The body after frontmatter is the prompt.
 Draft the complete file, then call `routine_write` with the routine name and the
 complete file text. When the routine has a code step, pass the code step as `code`.
-Read the result for the next firing time or the signal path. kinby has no one-shot
-reminders yet. Tell the user so rather than approximate one with a repeating cron.
+Read the result for the next firing time or the signal path. A one-shot wake, such
+as "remind me in two hours", is a reminder, not a routine: make it with
+`reminder_create`. Never approximate one with a repeating cron.
 
 A routine belongs to the instance whose work it is. "Check my job applications every
 morning" goes to the instance that handles the job search, if one does. To write it
