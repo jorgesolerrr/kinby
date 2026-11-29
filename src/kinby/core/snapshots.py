@@ -21,6 +21,8 @@ _AUTHOR_NAME = "kinby"
 _AUTHOR_EMAIL = "kinby@localhost"
 _CANCEL_WAIT_SECONDS = 5.0
 _KILL_WAIT_SECONDS = 1.0
+#: How long to wait for the loop to report git's exit once git has closed its output.
+_EXIT_WAIT_SECONDS = 1.0
 #: How long one git command may run before the snapshot gives up on it. A snapshot is never worth
 #: holding the turn's claim and the scheduler's pass for longer (ADR 0027).
 _GIT_SECONDS = 120.0
@@ -242,10 +244,13 @@ async def _run_git_output(
     except OSError as exc:
         raise SnapshotError(f"git {_subcommand(arguments)} could not run: {exc}") from exc
     output: tuple[bytes, bytes] | None = None
+    returncode: int | None = None
     try:
         async with asyncio.timeout(_GIT_SECONDS):
             output = await _exchange(process, None if stdin is None else stdin.encode())
-            await process.wait()
+        # Git closed its output, so it has exited or is about to. A loop that lost track of its
+        # pidfd never says so, and the kernel answers instead (#1567).
+        returncode = await _exited(process, _EXIT_WAIT_SECONDS)
     except TimeoutError:
         pass
     except asyncio.CancelledError:
@@ -256,8 +261,6 @@ async def _run_git_output(
         raise
     except OSError as exc:
         raise SnapshotError(f"git {_subcommand(arguments)} could not run: {exc}") from exc
-    # A loop that lost track of git's pidfd never reports its exit, so ask the kernel (#1567).
-    returncode = process.returncode if process.returncode is not None else _reaped(process)
     if output is None or returncode is None:
         await _stop(process, 0)
         raise SnapshotError(

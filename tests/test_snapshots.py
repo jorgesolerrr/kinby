@@ -449,9 +449,6 @@ def test_a_capture_whose_git_exit_the_loop_never_reports_finishes_within_the_bou
     takes its number is never watched, so asyncio never reports that git exited (#1567)."""
 
     async def scenario() -> None:
-        from kinby.core import snapshots
-
-        monkeypatch.setattr(snapshots, "_GIT_SECONDS", 0.5)
         store = await _opened(tmp_path)
         loop = asyncio.get_running_loop()
         # Far above the numbers git's pipes take, so only the pidfd lands on it.
