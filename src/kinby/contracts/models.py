@@ -2808,6 +2808,14 @@ class ReminderCreateCommand(ContractModel):
             raise ValueError("Give the reminder a delay or an at, not both.")
         return self
 
+    @property
+    def when(self) -> ReminderDelay | datetime:
+        """The delay or the at, whichever the command gives."""
+        if self.delay is not None:
+            return self.delay
+        assert self.at is not None
+        return self.at
+
 
 class ReminderUpdateCommand(ContractModel):
     """Changes a pending reminder. What it leaves out stays as it was."""
@@ -2817,8 +2825,8 @@ class ReminderUpdateCommand(ContractModel):
     title: Annotated[str, Field(min_length=1)] | None = None
     delay: ReminderDelay | None = None
     at: datetime | None = None
-    #: The IANA time zone a new local ``at`` reads in and the reminder shows in from now on.
-    #: Defaults to the reminder's own.
+    #: The IANA time zone a new local ``at`` reads in and the reminder shows in from then on.
+    #: Defaults to the instance's routines time zone, as on create.
     timezone: str | None = None
 
     @model_validator(mode="after")
@@ -2828,6 +2836,11 @@ class ReminderUpdateCommand(ContractModel):
         if self.timezone is not None and self.delay is None and self.at is None:
             raise ValueError("A timezone changes only with a new delay or at.")
         return self
+
+    @property
+    def when(self) -> ReminderDelay | datetime | None:
+        """The new delay or at, or None to keep the reminder's time."""
+        return self.at if self.delay is None else self.delay
 
 
 class ReminderCancelCommand(ContractModel):

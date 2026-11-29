@@ -233,7 +233,7 @@ class Scheduler:
                 # A live routine fires once its run ends, whose close schedules the next pass.
                 live = self._turns.live_routines()
                 due = [armed.time for name, armed in self._armed.items() if name not in live]
-                reminder = self._reminders.next_due(self._turns.running())
+                reminder = self._reminders.next_due(self._turns.busy_threads())
                 if reminder is not None:
                     due.append(reminder)
                 delay = min(
@@ -326,7 +326,9 @@ class Scheduler:
         return reminder
 
     async def update_reminder(self, command: ReminderUpdateCommand) -> ReminderSummary:
-        reminder = self._reminders.update(command, now=self._clock())
+        reminder = self._reminders.update(
+            command, zone=self._instance.manifest.routines.timezone, now=self._clock()
+        )
         self.schedule()
         return reminder
 
@@ -450,7 +452,7 @@ class Scheduler:
                 and armed.time <= self._clock()
             ]
             scheduled = min(due, key=lambda item: item[0]) if due else None
-            reminder = self._reminders.next_ready(self._clock(), self._turns.running())
+            reminder = self._reminders.next_ready(self._clock(), self._turns.busy_threads())
             waiting = [] if delivery is None else [delivery.delivery.received_at]
             if scheduled is not None:
                 waiting.append(scheduled[0])

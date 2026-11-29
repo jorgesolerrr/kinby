@@ -2,13 +2,16 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from kinby.contracts import (
     ErrorCode,
     ErrorEnvelope,
+    Event,
+    ModePinned,
+    PermissionMode,
     ReminderCreateCommand,
     ReminderDelay,
     ReminderListResult,
@@ -533,5 +536,108 @@ def test_a_reminder_the_daily_budget_refuses_fails_rather_than_firing_late(
         assert reminder_turns(instance) == []
         thread_list = await call(dispatcher, "thread.list", filter="all")
         assert thread_list.threads == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "times,named",
+    [
+        ({"delay": "999999999d"}, "999999999d"),
+        ({"delay": "9999999999d"}, "9999999999d"),
+        ({"at": "9999-12-31T23:59", "timezone": "America/New_York"}, "9999-12-31T23:59"),
+        ({"at": "0001-01-01T00:00", "timezone": "Asia/Tokyo"}, "0001-01-01T00:00"),
+    ],
+)
+def test_a_time_out_of_range_is_refused_naming_it(
+    tmp_path: Path, times: dict[str, str], named: str
+) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(instance_at(tmp_path), FakeClock(NOW))
+
+        message = await refused(dispatcher, "reminder.create", prompt="Check.", **times)
+
+        assert named in message
+        assert await listed(dispatcher) == []
+
+    asyncio.run(scenario())
+
+
+def test_an_update_reads_a_local_at_in_the_instance_time_zone(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        dispatcher = runtime(in_zone(tmp_path, "Europe/Madrid"), FakeClock(NOW))
+        reminder = await created(dispatcher, at="2026-11-29T09:00", timezone="America/New_York")
+
+        moved = await call(dispatcher, "reminder.update", id=reminder.id, at="2026-11-29T13:30")
+
+        assert isinstance(moved, ReminderSummary)
+        assert moved.due_at == datetime(2026, 11, 29, 12, 30, tzinfo=UTC)
+        assert moved.timezone == "Europe/Madrid"
+
+    asyncio.run(scenario())
+
+
+def test_a_reminder_waits_while_its_thread_compacts(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        clock = FakeClock(NOW)
+        instance = instance_at(tmp_path)
+        compacted = asyncio.Event()
+        release = asyncio.Event()
+
+        async def compact(thread_id: UUID, focus: str | None) -> Event:
+            compacted.set()
+            await release.wait()
+            return Event(
+                sequence=1,
+                thread_id=thread_id,
+                turn_id=uuid4(),
+                payload=ModePinned(mode=PermissionMode.ASK),
+                timestamp=clock.now,
+            )
+
+        dispatcher = build_dispatcher(
+            instance.manifest.state_dir,
+            event_log=EventLog(instance.manifest.state_dir, clock=clock),
+            turns=ScheduledTurnConfig(
+                TurnConfig(
+                    fixed_turn_preparation,
+                    fixed_permission_ceiling,
+                    ScriptedRunner(),
+                    compact=compact,
+                ),
+                SchedulerConfig(instance, clock),
+            ),
+        )
+        thread = await call(dispatcher, "thread.create", title="Deploys")
+        store = ReminderStore(instance.manifest.state_dir, EventLog(instance.manifest.state_dir))
+        held = store.create(
+            ReminderCreateCommand(prompt="Check the deploy.", delay=ReminderDelay("5m")),
+            zone=instance.manifest.routines.timezone,
+            now=NOW,
+            thread_id=thread.id,
+        )
+        fresh = await created(dispatcher, delay="6m")
+        compacting = asyncio.create_task(call(dispatcher, "thread.compact", thread_id=thread.id))
+        await compacted.wait()
+
+        clock.now = NOW + timedelta(minutes=10)
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+        ids_while_compacting = [
+            started.origin.reminder_id
+            for started in reminder_turns(instance)
+            if isinstance(started.origin, ReminderOrigin)
+        ]
+        release.set()
+        await compacting
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+
+        assert ids_while_compacting == [fresh.id]
+        [fired] = [
+            reminder for reminder in await listed(dispatcher, closed=True) if reminder.id == held.id
+        ]
+        assert fired.status is ReminderStatus.FIRED
+        assert fired.fired_thread_id == thread.id
 
     asyncio.run(scenario())

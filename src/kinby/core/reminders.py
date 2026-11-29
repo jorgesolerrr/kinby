@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from kinby.contracts import (
     ReminderCancelCommand,
     ReminderCreateCommand,
+    ReminderDelay,
     ReminderListCommand,
     ReminderListResult,
     ReminderStatus,
@@ -47,7 +48,7 @@ class ReminderStore:
         thread_id: UUID | None = None,
     ) -> ReminderSummary:
         zone = _zone(command.timezone) if command.timezone is not None else zone
-        due_at = due_instant(command.delay, command.at, zone, now)
+        due_at = due_instant(command.when, zone, now)
         reminder_id = uuid4()
         self._db.execute(
             f"INSERT INTO reminders ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, "
@@ -65,19 +66,22 @@ class ReminderStore:
         )
         return self.reminder(reminder_id)
 
-    def update(self, command: ReminderUpdateCommand, *, now: datetime) -> ReminderSummary:
+    def update(
+        self, command: ReminderUpdateCommand, *, zone: ZoneInfo, now: datetime
+    ) -> ReminderSummary:
+        """Change the pending reminder. A new time reads as on create, in *zone* unless the
+        command names one."""
         reminder = self._pending(command.id)
         prompt = command.prompt or reminder.prompt
         title = command.title or reminder.title
-        zone = _zone(command.timezone or reminder.timezone)
-        due_at = (
-            reminder.due_at
-            if command.delay is None and command.at is None
-            else due_instant(command.delay, command.at, zone, now)
-        )
+        if command.when is None:
+            due_at, timezone = reminder.due_at, reminder.timezone
+        else:
+            zone = _zone(command.timezone) if command.timezone is not None else zone
+            due_at, timezone = due_instant(command.when, zone, now), zone.key
         self._db.execute(
             "UPDATE reminders SET prompt = ?, title = ?, due_at = ?, timezone = ? WHERE id = ?",
-            (prompt, title, _stored(due_at), zone.key, str(command.id)),
+            (prompt, title, _stored(due_at), timezone, str(command.id)),
         )
         return self.reminder(command.id)
 
@@ -206,25 +210,28 @@ class ReminderStore:
         return None, None
 
 
-def due_instant(delay: str | None, at: datetime | None, zone: ZoneInfo, now: datetime) -> datetime:
-    """The UTC instant *delay* after *now*, or *at*, a local *at* read in *zone*."""
-    if delay is not None:
-        due = now + _duration(delay)
-    elif at is None:
-        raise ReminderRefused("Give the reminder a delay or an at.")
-    elif at.tzinfo is not None:
-        due = at
-    else:
-        due = _local(at, zone)
-    if due <= now:
-        raise ReminderRefused(
-            f"{due.astimezone(zone):%Y-%m-%d %H:%M %Z} is not after the current time, "
-            f"{now.astimezone(zone):%Y-%m-%d %H:%M %Z}."
-        )
-    return due.astimezone(UTC)
+def due_instant(when: ReminderDelay | datetime, zone: ZoneInfo, now: datetime) -> datetime:
+    """The UTC instant a delay *when* after *now*, or the at *when*, a local one read in
+    *zone*."""
+    try:
+        if not isinstance(when, datetime):
+            due = now + _duration(when)
+        elif when.tzinfo is None:
+            due = _local(when, zone)
+        else:
+            due = when
+        if due <= now:
+            raise ReminderRefused(
+                f"{due.astimezone(zone):%Y-%m-%d %H:%M %Z} is not after the current time, "
+                f"{now.astimezone(zone):%Y-%m-%d %H:%M %Z}."
+            )
+        return due.astimezone(UTC)
+    except OverflowError as exc:
+        named = when.isoformat() if isinstance(when, datetime) else when
+        raise ReminderRefused(f'"{named}" is past the times a reminder can come due at.') from exc
 
 
-def _duration(delay: str) -> timedelta:
+def _duration(delay: ReminderDelay) -> timedelta:
     match = _DELAY.fullmatch(delay)
     if match is None or not delay:
         raise ReminderRefused(
