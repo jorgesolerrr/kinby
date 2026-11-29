@@ -1113,7 +1113,11 @@ def main(
     reminder_subparsers = reminder_parser.add_subparsers(dest="reminder_command")
     reminder_list = reminder_subparsers.add_parser("list", help="show pending reminders")
     reminder_list.add_argument(
-        "--all", action="store_true", help="include fired, cancelled and failed reminders"
+        "--all",
+        "--include-closed",
+        dest="all",
+        action="store_true",
+        help="include fired, cancelled and failed reminders",
     )
     _add_instance_selector(reminder_list, "instance whose reminders to list")
     reminder_create = reminder_subparsers.add_parser("create", help="schedule a reminder")

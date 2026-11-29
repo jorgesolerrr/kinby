@@ -398,10 +398,11 @@ def test_a_reminder_fires_into_its_thread_in_that_threads_mode(tmp_path: Path) -
         await call(dispatcher, "thread.mode.set", thread_id=thread.id, mode="read-only")
         store = ReminderStore(instance.manifest.state_dir, EventLog(instance.manifest.state_dir))
         store.create(
-            ReminderCreateCommand(prompt="Check the deploy.", delay=ReminderDelay("5m")),
+            ReminderCreateCommand(
+                prompt="Check the deploy.", delay=ReminderDelay("5m"), thread_id=thread.id
+            ),
             zone=instance.manifest.routines.timezone,
             now=NOW,
-            thread_id=thread.id,
         )
 
         clock.now = NOW + timedelta(minutes=5)
@@ -833,10 +834,11 @@ def test_a_reminder_waits_while_its_thread_compacts(tmp_path: Path) -> None:
         thread = await call(dispatcher, "thread.create", title="Deploys")
         store = ReminderStore(instance.manifest.state_dir, EventLog(instance.manifest.state_dir))
         held = store.create(
-            ReminderCreateCommand(prompt="Check the deploy.", delay=ReminderDelay("5m")),
+            ReminderCreateCommand(
+                prompt="Check the deploy.", delay=ReminderDelay("5m"), thread_id=thread.id
+            ),
             zone=instance.manifest.routines.timezone,
             now=NOW,
-            thread_id=thread.id,
         )
         fresh = await created(dispatcher, delay="6m")
         compacting = asyncio.create_task(call(dispatcher, "thread.compact", thread_id=thread.id))

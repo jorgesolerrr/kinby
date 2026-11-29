@@ -121,10 +121,12 @@ def test_a_cancelled_reminder_lists_only_with_all(
 
     assert (code, out, err) == (0, f"cancelled {reminder_id}\n", "")
     assert listed(capsys, tmp_path) == HEADER
-    assert listed(capsys, tmp_path, "--all") == (
+    closed = (
         f"{HEADER}{reminder_id}\t2026-11-28T11:00:00+00:00 UTC\tcancelled\tnew thread\tnone\t"
         "Check the deploy.\n"
     )
+    assert listed(capsys, tmp_path, "--all") == closed
+    assert listed(capsys, tmp_path, "--include-closed") == closed
 
 
 def test_a_fired_reminder_lists_the_thread_it_woke_and_how_its_turn_closed(

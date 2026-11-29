@@ -57,7 +57,6 @@ class ReminderStore:
         *,
         zone: ZoneInfo,
         now: datetime,
-        thread_id: UUID | None = None,
     ) -> ReminderSummary:
         zone = _zone(command.timezone) if command.timezone is not None else zone
         due_at = due_instant(command.when, zone, now)
@@ -69,7 +68,7 @@ class ReminderStore:
                 str(reminder_id),
                 command.prompt,
                 command.title,
-                None if thread_id is None else str(thread_id),
+                None if command.thread_id is None else str(command.thread_id),
                 _stored(due_at),
                 zone.key,
                 _stored(now),
