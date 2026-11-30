@@ -43,6 +43,12 @@ class Fact(_MemoryNode):
     workbench: str | None = None
     #: The facts consolidation retired for this one, which stay hidden even once it is forgotten.
     supersedes: tuple[NodeId, ...] = ()
+    #: Put in every instance turn's context, as far as the budget lets (ADR 0137).
+    standing: bool = False
+    #: The user's own words the fact stands on.
+    quote: str | None = None
+    #: The user set or cleared the standing mark, so the agent and dreaming leave it as it is.
+    marked_by_hand: bool = False
 
 
 @dataclass(frozen=True)

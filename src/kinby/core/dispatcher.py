@@ -22,6 +22,7 @@ from kinby.contracts import (
     MEMORY_LIST,
     MEMORY_OPEN,
     MEMORY_SEARCH,
+    MEMORY_STANDING_SET,
     PERMISSIONS_GET,
     PERMISSIONS_SET,
     PROFILE_GET,
@@ -460,6 +461,7 @@ def build_dispatcher(
         dispatcher.register(MEMORY_ADD, memory.add)
         dispatcher.register(MEMORY_CORRECT, memory.correct)
         dispatcher.register(MEMORY_FORGET, memory.forget)
+        dispatcher.register(MEMORY_STANDING_SET, memory.set_standing)
         uploads = InstanceUploads(
             turns.scheduler.instance.manifest.workspace.path, turns.scheduler.clock
         )

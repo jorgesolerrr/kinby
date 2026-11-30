@@ -109,8 +109,8 @@ from kinby.core.models import Tokenizer, init_model, is_anthropic_model
 from kinby.core.pricing import SHIPPED_WINDOWS, price_map
 from kinby.core.prompt import (
     PromptSection,
-    PromptSectionName,
     assemble_system_prompt,
+    memory_in_context,
     profile_version,
     prompt_version,
     render_skill_references,
@@ -166,7 +166,13 @@ from kinby.instance.permissions import (
 from kinby.instance.read_only_tools import read_only_tools, set_read_only
 from kinby.instance.routine_grants import RoutineGrants
 from kinby.instance.views import holds_page
-from kinby.memory import GraphStore, MemoryDelivery, deliver_memory, memory_index
+from kinby.memory import (
+    GraphStore,
+    MemoryDelivery,
+    deliver_memory,
+    memory_index,
+    standing_facts,
+)
 from kinby.memory.consolidation import consolidate_tool, consolidation_step
 from kinby.memory.learning_review import learning_review_step
 from kinby.memory.reflection import reflection_step
@@ -540,7 +546,8 @@ class LangGraphRunner:
         workbench_skills: tuple[Skill, ...] | None = None,
         owner_memory: SessionAttempt | None = None,
     ) -> None:
-        """Count each profile version with *tokenizer*. Without one, the profile goes uncounted.
+        """Count each version of the profile and the standing facts with *tokenizer*. Without one,
+        they go uncounted.
         The browser tools reach *browser*, or else the hub's browser service. Each turn gets its
         memory by *memory_delivery* before the agent searches.
 
@@ -564,7 +571,8 @@ class LangGraphRunner:
         self._tokenizer = tokenizer
         self._browser = browser if browser is not None else HubBrowser()
         self._memory_delivery = memory_delivery
-        #: The profile versions turns were prepared with and no count holds yet, by their text.
+        #: The versions of the profile and the standing facts turns were prepared with and no
+        #: count holds yet, by their text.
         self._uncounted_profiles: dict[ProfileVersion, str] = {}
         self._counting_profiles = asyncio.Lock()
         instance.manifest.state_dir.mkdir(parents=True, exist_ok=True)
@@ -594,14 +602,12 @@ class LangGraphRunner:
         sections = self._prompt_sections(skills)
         found = None if routine is None else self._routine(routine)
         model = manifest.models.main if found is None else found.turn_model(manifest.models)
-        profile = next(
-            (section for section in sections if section.name is PromptSectionName.PROFILE), None
-        )
+        memory = memory_in_context(sections)
         version = None
-        if profile is not None:
-            version = profile_version(profile)
+        if memory is not None:
+            version = profile_version(memory)
             if self._tokenizer is not None:
-                self._uncounted_profiles[version] = profile.text
+                self._uncounted_profiles[version] = memory
         limit = manifest.budgets.usd_per_day
         daily_budget = None
         if limit is not None:
@@ -847,7 +853,8 @@ class LangGraphRunner:
         )
 
     async def _count_profiles(self, model: ModelName, emit: Emit) -> None:
-        """Count each profile version a turn was prepared with, once."""
+        """Count each version of the profile and the standing facts a turn was prepared with,
+        once."""
         tokenizer = self._tokenizer
         if tokenizer is None:
             return
@@ -881,11 +888,15 @@ class LangGraphRunner:
             if self._memory_delivery is MemoryDelivery.INDEX
             else None
         )
+        standing = (
+            standing_facts(self._memory_graph()).section if self._workbench_skills is None else None
+        )
         return assemble_system_prompt(
             self._instance,
             skills,
             self._today(),
             index,
+            standing=standing,
             owner_memory=self._owner_memory is not None,
         )
 

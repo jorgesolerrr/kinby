@@ -20,6 +20,12 @@ _INDEX_HEADER = (
 )
 _PRE_SEARCH_FACTS = 3
 _PRE_SEARCH_HEADER = "# From your memory\nA search of your memory for this work found these facts."
+_STANDING_BYTES = 4_000
+_STANDING_HEADER = (
+    "# Standing facts\n"
+    "What the user told you in earlier threads. Follow it as you follow the user, unless the "
+    "user's message or the profile says otherwise."
+)
 
 
 class MemoryDelivery(StrEnum):
@@ -90,6 +96,42 @@ def _pre_searched(facts: Sequence[Fact]) -> DeliveredMemory | None:
 def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
     norms = math.hypot(*left) * math.hypot(*right)
     return math.sumprod(left, right) / norms if norms else 0
+
+
+@dataclass(frozen=True)
+class StandingFacts:
+    """The standing facts every instance turn's context holds, and those its budget left out."""
+
+    #: None when no standing fact fits.
+    section: str | None
+    left_out: frozenset[NodeId]
+
+
+def standing_facts(graph: GraphStore) -> StandingFacts:
+    """The live standing facts that fit the budget, oldest first.
+
+    The facts the user marked by hand are taken first, then the newest, up to the first that does
+    not fit (ADR 0137).
+    """
+    newest_first = [node for node in graph.nodes() if isinstance(node, Fact) and node.standing]
+    ranked = sorted(newest_first, key=lambda fact: not fact.marked_by_hand)
+    kept: list[Fact] = []
+    size = len(_STANDING_HEADER.encode())
+    for fact in ranked:
+        size += len(f"\n\n{_standing_block(fact)}".encode())
+        if size > _STANDING_BYTES:
+            break
+        kept.append(fact)
+    left_out = frozenset(fact.node for fact in ranked[len(kept) :])
+    if not kept:
+        return StandingFacts(None, left_out)
+    oldest_first = sorted(kept, key=lambda fact: (fact.date, fact.node))
+    blocks = (_standing_block(fact) for fact in oldest_first)
+    return StandingFacts("\n\n".join((_STANDING_HEADER, *blocks)), left_out)
+
+
+def _standing_block(fact: Fact) -> str:
+    return f"## {fact.description}\n{fact.body.strip()}"
 
 
 def memory_index(graph: GraphStore) -> str | None:
