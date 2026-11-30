@@ -449,6 +449,24 @@ def test_recall_follows_node_files_edited_added_and_removed_on_disk(tmp_path: Pa
     assert graph.recall("staging") == ()
 
 
+@pytest.mark.parametrize("query", ["Straße", "straße", "STRASSE", "Hauptstraße"])
+def test_recall_folds_case_in_the_query_and_the_nodes_alike(tmp_path: Path, query: str) -> None:
+    graph = GraphStore(tmp_path)
+    fact = _invoice_fact(graph, 1, "Lives on Hauptstraße 5", "Ship to the Straße address.")
+
+    assert [hit.node for hit in graph.recall(query)] == [fact]
+
+
+@pytest.mark.parametrize(
+    ("query", "found"), [("invoic \x00", True), ("inv\x00oic", True), ("\x00", False)]
+)
+def test_recall_ignores_a_nul_in_the_query(tmp_path: Path, query: str, found: bool) -> None:
+    graph = GraphStore(tmp_path)
+    fact = _invoice_fact(graph, 1, "Invoices go out as PDF", "Never as Word.")
+
+    assert [hit.node for hit in graph.recall(query)] == ([fact] if found else [])
+
+
 def test_recall_rebuilds_a_deleted_or_unreadable_search_index(tmp_path: Path) -> None:
     graph = GraphStore(tmp_path)
     lessons = _install_lessons(graph)

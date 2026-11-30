@@ -12,9 +12,10 @@ from pathlib import Path
 from kinby.contracts import NodeId
 from kinby.memory.facade import Fact, MemoryHit, MemoryNode
 
-# A row of node_text has the rowid of its node's row in nodes. A fact's episodes column holds the
-# description and subjects of its live source episodes, since a fact takes their place in recall
-# (ADR 0100).
+# A row of node_text has the rowid of its node's row in nodes, and holds its text casefolded, as the
+# query is, since unicode61 only lowercases: "Straße" folds to "strasse" on both sides. A fact's
+# episodes column holds the description and subjects of its live source episodes, since a fact
+# takes their place in recall (ADR 0100).
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS nodes (
     id INTEGER PRIMARY KEY,
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     size INTEGER NOT NULL,
     fact INTEGER NOT NULL,
     date TEXT NOT NULL,
+    description TEXT NOT NULL,
     workbench TEXT,
     forgotten INTEGER NOT NULL
 );
@@ -32,7 +34,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS node_text USING fts5(description, subjects, b
 """
 
 _LIVE_NODES = """
-SELECT nodes.node, nodes.date, node_text.description, nodes.fact
+SELECT nodes.node, nodes.date, nodes.description, nodes.fact
 FROM node_text JOIN nodes ON nodes.id = node_text.rowid
 WHERE NOT nodes.forgotten
 AND nodes.node NOT IN (SELECT node FROM supersedes)
@@ -95,7 +97,7 @@ class SearchIndex:
         try:
             return self._search(query, after=after, before=before, workbench=workbench)
         except sqlite3.DatabaseError as exc:
-            if _busy(exc):
+            if not _broken(exc):
                 raise
             self._path.unlink(missing_ok=True)
             Path(f"{self._path}-journal").unlink(missing_ok=True)
@@ -115,7 +117,10 @@ class SearchIndex:
             db.execute("BEGIN IMMEDIATE")
             self._reindex(db)
             db.execute("COMMIT")
-            terms = sorted({term.casefold() for term in query.split()})
+            words = query.split()
+            terms = sorted({word.casefold().replace("\0", "") for word in words} - {""})
+            if words and not terms:
+                return []
             rows = db.execute(
                 f"{_LIVE_NODES} AND node_text MATCH :match "
                 "ORDER BY bm25(node_text), nodes.date DESC, nodes.node DESC"
@@ -170,14 +175,27 @@ def _add(db: sqlite3.Connection, file: NodeFile, stamp: _Stamp) -> None:
     memory = file.memory
     fact = isinstance(memory, Fact)
     row = db.execute(
-        "INSERT INTO nodes (node, modified, size, fact, date, workbench, forgotten) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (memory.node, *stamp, fact, memory.date.isoformat(), memory.workbench, file.forgotten),
+        "INSERT INTO nodes (node, modified, size, fact, date, description, workbench, forgotten) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            memory.node,
+            *stamp,
+            fact,
+            memory.date.isoformat(),
+            memory.description,
+            memory.workbench,
+            file.forgotten,
+        ),
     ).lastrowid
     db.execute(
         "INSERT INTO node_text (rowid, description, subjects, body, episodes) "
         "VALUES (?, ?, ?, ?, '')",
-        (row, memory.description, " ".join(memory.subjects), memory.body),
+        (
+            row,
+            memory.description.casefold(),
+            " ".join(memory.subjects).casefold(),
+            memory.body.casefold(),
+        ),
     )
     if isinstance(memory, Fact):
         db.executemany(
@@ -190,12 +208,13 @@ def _add(db: sqlite3.Connection, file: NodeFile, stamp: _Stamp) -> None:
 
 
 def _prefix(term: str) -> str:
-    """An FTS5 query for the words *term* begins, its quotes escaped so it is never syntax."""
+    """An FTS5 query for the words *term*, which holds no NUL, begins, its quotes escaped so it
+    is never syntax."""
     escaped = term.replace('"', '""')
     return f'"{escaped}"*'
 
 
-def _busy(error: sqlite3.DatabaseError) -> bool:
-    """Whether *error* means another connection holds the index, which a rebuild would not fix."""
+def _broken(error: sqlite3.DatabaseError) -> bool:
+    """Whether *error* means the index file is corrupt or no database, which a rebuild fixes."""
     code = getattr(error, "sqlite_errorcode", 0) & 0xFF
-    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
