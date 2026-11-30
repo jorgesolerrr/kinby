@@ -461,3 +461,42 @@ export function ruleInWords(rule: string, name: string): string | undefined {
       return undefined
   }
 }
+
+/** A fact a `remember` call wrote, read from the call's arguments and its result. */
+export interface RememberedFact {
+  node: string
+  text: string
+  standing: boolean
+  /** The text of the fact it replaced. */
+  replaced?: string
+}
+
+/** The fact a `remember` call wrote, once it ran and returned without an error. */
+export function rememberedFact({
+  name,
+  arguments: args,
+  result,
+}: ToolStep): RememberedFact | undefined {
+  if (name !== "remember" || result === undefined || result.error) return undefined
+  const { node, replaced } = written(result.output)
+  return {
+    node,
+    text: typeof args.body === "string" ? args.body : "",
+    standing: args.standing === true,
+    ...(replaced !== undefined && { replaced }),
+  }
+}
+
+/** The result names the fact written and the one it replaced. An older instance's is the id alone. */
+function written(output: string): { node: string; replaced?: string } {
+  try {
+    const parsed: unknown = JSON.parse(output)
+    if (typeof parsed === "object" && parsed !== null && "node" in parsed) {
+      const { node, replaced } = parsed as { node: string; replaced?: { body: string } }
+      return { node, ...(replaced !== undefined && { replaced: replaced.body }) }
+    }
+  } catch {
+    // Not JSON, so the id alone.
+  }
+  return { node: output.trim() }
+}
