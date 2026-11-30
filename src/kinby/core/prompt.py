@@ -63,6 +63,7 @@ class PromptSectionName(StrEnum):
     CONVENTIONS = "workspace conventions"
     SKILLS = "skills catalogue"
     PROFILE = "profile"
+    STANDING = "standing facts"
     MEMORY_INDEX = "memory index"
     ENVIRONMENT = "environment"
 
@@ -123,10 +124,12 @@ def assemble_system_prompt(
     today: date,
     memory_index: str | None = None,
     *,
+    standing: str | None = None,
     owner_memory: bool = False,
 ) -> tuple[PromptSection, ...]:
-    """Return the existing prompt sections in their fixed cache-friendly order, with the guidance
-    on the line owner's memory for a workbench turn that reads it."""
+    """Return the existing prompt sections in their fixed cache-friendly order, with the
+    *standing* facts after the profile, and the guidance on the line owner's memory for a
+    workbench turn that reads it."""
     sections = [
         PromptSection(
             name=PromptSectionName.PREAMBLE,
@@ -178,6 +181,14 @@ def assemble_system_prompt(
     )
     if profile is not None:
         sections.append(profile)
+    if standing is not None:
+        sections.append(
+            PromptSection(
+                name=PromptSectionName.STANDING,
+                source=PromptSectionSource.RUNTIME,
+                text=standing,
+            )
+        )
     if memory_index is not None:
         sections.append(
             PromptSection(
@@ -221,9 +232,20 @@ def prompt_version(sections: Sequence[PromptSection]) -> PromptVersion:
     return PromptVersion(_short_hash(render_system_prompt(stable_sections)))
 
 
-def profile_version(profile: PromptSection) -> ProfileVersion:
-    """Hash the profile into a short version."""
-    return ProfileVersion(_short_hash(profile.text))
+def memory_in_context(sections: Sequence[PromptSection]) -> str | None:
+    """The memory *sections* put in front of the agent unasked: the profile and the standing
+    facts. None when they hold neither."""
+    texts = [
+        section.text
+        for section in sections
+        if section.name in {PromptSectionName.PROFILE, PromptSectionName.STANDING}
+    ]
+    return "\n\n".join(texts) if texts else None
+
+
+def profile_version(memory: str) -> ProfileVersion:
+    """Hash the memory in a prompt's context into a short version."""
+    return ProfileVersion(_short_hash(memory))
 
 
 def _short_hash(text: str) -> str:

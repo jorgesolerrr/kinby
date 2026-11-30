@@ -216,8 +216,9 @@ class InvalidMemoryNode(CoreError):
     code = ErrorCode.INVALID_ARGUMENT
 
 
-class EpisodeNotCorrectable(CoreError):
-    """An episode records what happened in a turn, so it can be forgotten but not corrected."""
+class EpisodeUnchangeable(CoreError):
+    """An episode records what happened in a turn, so it can be forgotten but not corrected or
+    marked standing."""
 
     code = ErrorCode.INVALID_ARGUMENT
 

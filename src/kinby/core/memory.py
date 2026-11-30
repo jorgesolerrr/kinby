@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from uuid import UUID, uuid4
 
@@ -20,6 +21,7 @@ from kinby.contracts import (
     MemorySearchCommand,
     MemorySearchHit,
     MemorySearchResult,
+    MemoryStandingSetCommand,
     MemoryWriteResult,
     NodeId,
     NodeKind,
@@ -27,7 +29,7 @@ from kinby.contracts import (
     NodeSummary,
 )
 from kinby.core.errors import (
-    EpisodeNotCorrectable,
+    EpisodeUnchangeable,
     InvalidFact,
     InvalidMemoryNode,
     MemoryNodeNotFound,
@@ -42,6 +44,7 @@ from kinby.memory import (
     MemoryNode,
     NodeNotFound,
     RecappedTurn,
+    standing_facts,
 )
 from kinby.memory.facade import new_node_id
 
@@ -74,8 +77,9 @@ class InstanceMemory:
             and (below is None or (memory.date, memory.node) < below)
         ]
         page = matches[: command.limit]
+        left_out = standing_facts(self._graph).left_out
         return MemoryListResult(
-            items=[_summary(memory) for memory in page],
+            items=[_summary(memory, left_out) for memory in page],
             cursor=page[-1].node if len(matches) > command.limit else None,
         )
 
@@ -102,7 +106,7 @@ class InstanceMemory:
         await self._recalled(command, (memory.node,))
         thread, turn, run = _origin(memory)
         return MemoryOpenResult(
-            **_summary(memory).model_dump(),
+            **_summary(memory, standing_facts(self._graph).left_out).model_dump(),
             body=memory.body,
             thread=thread,
             turn=turn,
@@ -115,13 +119,23 @@ class InstanceMemory:
 
     async def correct(self, command: MemoryCorrectCommand) -> MemoryWriteResult:
         """Write the corrected fact, then tombstone the one it replaces."""
-        with _refusals():
-            replaced = self._graph.open(command.node)
-        if isinstance(replaced, Episode):
-            raise EpisodeNotCorrectable(f'Graph node "{command.node}" is an episode.')
+        replaced = self._fact(command.node)
         corrected = self._graph.remember(self._user_fact(command))
         self._graph.forget(replaced.node, self._today())
         return MemoryWriteResult(node=corrected)
+
+    async def set_standing(self, command: MemoryStandingSetCommand) -> MemoryWriteResult:
+        """Mark the fact standing, or clear the mark, by hand, in its own file."""
+        fact = self._fact(command.node)
+        marked = replace(fact, standing=command.standing, marked_by_hand=True)
+        return MemoryWriteResult(node=self._graph.remember(marked))
+
+    def _fact(self, node: NodeId) -> Fact:
+        with _refusals():
+            memory = self._graph.open(node)
+        if isinstance(memory, Episode):
+            raise EpisodeUnchangeable(f'Graph node "{node}" is an episode.')
+        return memory
 
     async def forget(self, command: MemoryForgetCommand) -> MemoryForgetResult:
         with _refusals():
@@ -180,7 +194,9 @@ def _refusals() -> Iterator[None]:
         raise InvalidMemoryNode(str(exc)) from exc
 
 
-def _summary(memory: MemoryNode) -> NodeSummary:
+def _summary(memory: MemoryNode, left_out: frozenset[NodeId]) -> NodeSummary:
+    """*memory*'s summary, where *left_out* holds the standing facts the budget leaves out."""
+    fact = memory if isinstance(memory, Fact) else None
     return NodeSummary(
         node=memory.node,
         kind=_kind(memory),
@@ -188,6 +204,10 @@ def _summary(memory: MemoryNode) -> NodeSummary:
         description=memory.description,
         subjects=list(memory.subjects),
         source=_source(memory),
+        standing=fact is not None and fact.standing,
+        quote=None if fact is None else fact.quote,
+        marked_by_hand=fact is not None and fact.marked_by_hand,
+        left_out=memory.node in left_out,
     )
 
 

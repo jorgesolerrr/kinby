@@ -65,6 +65,9 @@ class _FactFrontmatter(_NodeFrontmatter):
     workbench: str | None = None
     #: Written only on a fact consolidation learned in place of others.
     supersedes: tuple[NodeId, ...] = ()
+    standing: bool = False
+    quote: str | None = None
+    marked_by_hand: bool = False
     tombstone: bool = False
     #: Absent on a tombstone written before a forget recorded its day.
     forgotten: date | None = None
@@ -326,6 +329,7 @@ def _render_node(memory: MemoryNode) -> str:
         if memory.workbench is None
         else f"workbench: {render_frontmatter_value(memory.workbench)}\n"
     )
+    standing = _standing_lines(memory) if isinstance(memory, Fact) else ""
     body = memory.body.rstrip("\r\n")
     return (
         "---\n"
@@ -338,8 +342,20 @@ def _render_node(memory: MemoryNode) -> str:
         f"{source}"
         f"{sources}"
         f"{supersedes}"
+        f"{standing}"
         "---\n"
         f"{body}\n"
+    )
+
+
+def _standing_lines(fact: Fact) -> str:
+    """The frontmatter lines of *fact*'s standing mark, its quote and its hand mark, none on an
+    ordinary fact."""
+    quote = "" if fact.quote is None else f"quote: {render_frontmatter_value(fact.quote)}\n"
+    return (
+        ("standing: true\n" if fact.standing else "")
+        + quote
+        + ("marked_by_hand: true\n" if fact.marked_by_hand else "")
     )
 
 
@@ -395,6 +411,9 @@ def _parse_node(path: Path) -> tuple[MemoryNode, _Frontmatter]:
             sources=frontmatter.sources,
             workbench=frontmatter.workbench,
             supersedes=frontmatter.supersedes,
+            standing=frontmatter.standing,
+            quote=frontmatter.quote,
+            marked_by_hand=frontmatter.marked_by_hand,
         )
         return fact, frontmatter
     recaps = (

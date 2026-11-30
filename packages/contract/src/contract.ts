@@ -726,6 +726,10 @@ export interface Contract {
       command: MemorySearchCommand;
       result: MemorySearchResult;
     };
+    "memory.standing.set": {
+      command: MemoryStandingSetCommand;
+      result: MemoryWriteResult;
+    };
     "notification.list": {
       command: NotificationListCommand;
       result: NotificationListResult;
@@ -2866,8 +2870,12 @@ export interface NodeSummary {
   date: string;
   description: string;
   kind: NodeKind;
+  left_out?: boolean;
+  marked_by_hand?: boolean;
   node: string;
+  quote?: string | null;
   source: NodeSource;
+  standing?: boolean;
   subjects: string[];
 }
 export interface MemoryOpenCommand {
@@ -2882,9 +2890,13 @@ export interface MemoryOpenResult {
   date: string;
   description: string;
   kind: NodeKind;
+  left_out?: boolean;
+  marked_by_hand?: boolean;
   node: string;
+  quote?: string | null;
   run: string | null;
   source: NodeSource;
+  standing?: boolean;
   subjects: string[];
   thread: string | null;
   tools: string[] | null;
@@ -2909,6 +2921,13 @@ export interface MemorySearchHit {
   date: string;
   description: string;
   node: string;
+}
+/**
+ * Mark a fact standing, or clear the mark, by hand.
+ */
+export interface MemoryStandingSetCommand {
+  node: string;
+  standing: boolean;
 }
 /**
  * The notifications of one instance or one thread, or every one without either.
@@ -4445,7 +4464,8 @@ export interface MemoryConsolidated {
   type: "memory.consolidated";
 }
 /**
- * The provider's tokenizer counted a profile version, once for every turn that ran with it.
+ * The provider's tokenizer counted a version of the profile and the standing facts, once for
+ * every turn that ran with it.
  */
 export interface ProfileCounted {
   tokens: number;

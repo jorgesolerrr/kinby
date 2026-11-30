@@ -6878,8 +6878,27 @@
         "kind": {
           "$ref": "#/$defs/NodeKind"
         },
+        "left_out": {
+          "default": false,
+          "type": "boolean"
+        },
+        "marked_by_hand": {
+          "default": false,
+          "type": "boolean"
+        },
         "node": {
           "type": "string"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "run": {
           "anyOf": [
@@ -6894,6 +6913,10 @@
         },
         "source": {
           "$ref": "#/$defs/NodeSource"
+        },
+        "standing": {
+          "default": false,
+          "type": "boolean"
         },
         "subjects": {
           "items": {
@@ -7181,6 +7204,24 @@
         "hits"
       ],
       "title": "MemorySearchResult",
+      "type": "object"
+    },
+    "MemoryStandingSetCommand": {
+      "additionalProperties": false,
+      "description": "Mark a fact standing, or clear the mark, by hand.",
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "standing": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "node",
+        "standing"
+      ],
+      "title": "MemoryStandingSetCommand",
       "type": "object"
     },
     "MemoryWriteResult": {
@@ -7507,11 +7548,34 @@
         "kind": {
           "$ref": "#/$defs/NodeKind"
         },
+        "left_out": {
+          "default": false,
+          "type": "boolean"
+        },
+        "marked_by_hand": {
+          "default": false,
+          "type": "boolean"
+        },
         "node": {
           "type": "string"
         },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "source": {
           "$ref": "#/$defs/NodeSource"
+        },
+        "standing": {
+          "default": false,
+          "type": "boolean"
         },
         "subjects": {
           "items": {
@@ -8406,7 +8470,7 @@
     },
     "ProfileCounted": {
       "additionalProperties": false,
-      "description": "The provider's tokenizer counted a profile version, once for every turn that ran with it.",
+      "description": "The provider's tokenizer counted a version of the profile and the standing facts, once for\nevery turn that ran with it.",
       "properties": {
         "tokens": {
           "type": "integer"
@@ -17082,6 +17146,22 @@
           ],
           "type": "object"
         },
+        "memory.standing.set": {
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/MemoryStandingSetCommand"
+            },
+            "result": {
+              "$ref": "#/$defs/MemoryWriteResult"
+            }
+          },
+          "required": [
+            "command",
+            "result"
+          ],
+          "type": "object"
+        },
         "notification.list": {
           "additionalProperties": false,
           "properties": {
@@ -18604,6 +18684,7 @@
         "memory.add",
         "memory.correct",
         "memory.forget",
+        "memory.standing.set",
         "profile.get",
         "profile.set",
         "skill.list",
