@@ -1301,7 +1301,7 @@ def test_a_fact_taking_the_place_of_a_hand_marked_fact_keeps_the_users_mark(
     replacing = (
         learned("Invoices as PDF", told, again, supersedes=(old.node,))
         if by_hand
-        else learned("Invoices as PDF", told, supersedes=(old.node,), quote=_SAID)
+        else learned("Invoices as PDF", told, again, supersedes=(old.node,), quote=_SAID)
     )
 
     [covering] = consolidated(fire(instance, ConsolidatingModel([replacing])))
@@ -1312,9 +1312,42 @@ def test_a_fact_taking_the_place_of_a_hand_marked_fact_keeps_the_users_mark(
     assert (replaced.standing, replaced.marked_by_hand) == (by_hand, True)
 
 
+@pytest.mark.parametrize("by_hand", [True, False], ids=["marked", "unmarked"])
+def test_a_fact_from_one_episode_that_the_users_mark_leaves_unquoted_or_ordinary_is_refused(
+    tmp_path: Path, by_hand: bool
+) -> None:
+    instance = instance_at(tmp_path)
+    consolidation_stage(instance)
+    memory = GraphStore(instance.path)
+    old = memory.open(fact(instance, "Invoices go out as PDF", ("billing",)))
+    assert isinstance(old, Fact)
+    memory.remember(replace(old, standing=by_hand, marked_by_hand=True))
+    told = episode(instance, "The user said how they want invoices", statements=(_SAID,))
+    # Marked, it would be standing with no quote; unmarked, an ordinary fact from one episode.
+    replacing = (
+        learned("Invoices as PDF", told, supersedes=(old.node,))
+        if by_hand
+        else learned("Invoices as PDF", told, supersedes=(old.node,), quote=_SAID)
+    )
+    before = memory.nodes()
+
+    events = fire(instance, ConsolidatingModel([replacing]))
+
+    result = consolidate_result(events)
+    assert result.error
+    assert "fewer than 2 episodes" in result.output
+    assert consolidated(events) == []
+    assert memory.nodes() == before
+
+
+@pytest.mark.parametrize(
+    "forgotten_quote",
+    [_SAID, "invoices as PDF", f"{_SAID}, and never by fax"],
+    ids=["same", "shorter", "longer"],
+)
 @pytest.mark.parametrize("forgotten_fact", ["learned", "remembered"])
 def test_a_standing_fact_the_user_forgot_is_not_written_back(
-    tmp_path: Path, forgotten_fact: str
+    tmp_path: Path, forgotten_fact: str, forgotten_quote: str
 ) -> None:
     instance = instance_at(tmp_path)
     consolidation_stage(instance)
@@ -1335,7 +1368,7 @@ def test_a_standing_fact_the_user_forgot_is_not_written_back(
         thread=uuid4(),
         sources=(told,) if forgotten_fact == "learned" else (),
         standing=True,
-        quote=_SAID,
+        quote=forgotten_quote,
     )
     memory.remember(gone)
     memory.forget(gone.node, _FORGOTTEN_ON)

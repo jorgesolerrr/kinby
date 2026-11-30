@@ -443,7 +443,8 @@ def _write(
     ]
     for fact in kept:
         cited = [episodes[source] for source in fact.sources if source in episodes]
-        if fact.quote is None and len(set(fact.sources)) < MIN_SOURCES:
+        standing = _written_standing(fact, _hand_marked(fact, live))
+        if len(set(fact.sources)) < MIN_SOURCES and not (standing and fact.quote is not None):
             refusals.append(f'Fact "{fact.description}" cites fewer than {MIN_SOURCES} episodes.')
         elif fact.quote is not None and any(_off_the_instance(episode) for episode in cited):
             refusals.append(
@@ -490,8 +491,7 @@ def _learned(
 ) -> Fact:
     """The fact *fact* writes, standing when it quotes a statement, unless a fact it supersedes
     holds a mark the user set by hand, which it keeps."""
-    by_hand = [live[node] for node in fact.supersedes if live[node].marked_by_hand]
-    marked = max(by_hand, key=lambda old: (old.date, old.node), default=None)
+    marked = _hand_marked(fact, live)
     return Fact(
         node=new_node_id(learned_on, fact.description),
         date=learned_on,
@@ -502,10 +502,22 @@ def _learned(
         sources=fact.sources,
         workbench=_shared_workbench(episodes[source] for source in fact.sources),
         supersedes=fact.supersedes,
-        standing=fact.quote is not None if marked is None else marked.standing,
+        standing=_written_standing(fact, marked),
         quote=fact.quote,
         marked_by_hand=marked is not None,
     )
+
+
+def _hand_marked(fact: LearnedFact, live: dict[NodeId, Fact]) -> Fact | None:
+    """The newest live fact *fact* supersedes whose standing mark the user set by hand."""
+    superseded = (live[node] for node in fact.supersedes if node in live)
+    by_hand = [old for old in superseded if old.marked_by_hand]
+    return max(by_hand, key=lambda old: (old.date, old.node)) if by_hand else None
+
+
+def _written_standing(fact: LearnedFact, marked: Fact | None) -> bool:
+    """Whether *fact* is written standing: as the user's *marked* fact is, or when it quotes."""
+    return fact.quote is not None if marked is None else marked.standing
 
 
 def _off_the_instance(episode: Episode) -> bool:
@@ -529,7 +541,7 @@ def _writes_back(fact: LearnedFact, gone: ForgottenFact, episodes: dict[NodeId, 
     same_quote = (
         fact.quote is not None
         and gone.fact.quote is not None
-        and quoted(fact.quote, [gone.fact.quote])
+        and (quoted(fact.quote, [gone.fact.quote]) or quoted(gone.fact.quote, [fact.quote]))
     )
     if not (set(fact.sources) & set(gone.fact.sources) or same_quote):
         return False
