@@ -127,7 +127,14 @@ def test_each_thread_keeps_one_checkpoint_over_several_turns(tmp_path) -> None:
 def test_a_parked_approval_survives_pruning_and_a_restart(tmp_path) -> None:
     instance = _instance(tmp_path)
     remember = _calling(
-        "remember", {"description": "A fact", "subjects": ["facts"], "body": "Kept."}
+        "remember",
+        {
+            "description": "A fact",
+            "subjects": ["facts"],
+            "body": "Kept.",
+            "standing": True,
+            "quote": "Never said.",
+        },
     )
 
     async def scenario() -> tuple[int, list[Event], UUID]:

@@ -161,7 +161,9 @@ def test_a_stopped_instance_gives_each_built_in_group_its_tools_states_and_loade
     assert tool(memory, "memory_search").state is ToolState.SEARCHABLE
     assert tool(memory, "memory_open").source is ToolStateSource.INSTANCE
     assert memory.loaded_tokens == tool(memory, "memory_open").tokens
-    assert tool(memory, "remember").description == "Remember one fact learned in this thread."
+    assert tool(memory, "remember").description == (
+        "Remember a fact from this thread. A standing one applies to any task; quote the user."
+    )
     assert (browser.on, browser.loaded_tokens) == (False, 0)
     assert {each.state for each in browser.tools or ()} == {ToolState.OFF}
     assert (authored.on, authored.tools, authored.loaded_tokens) == (False, None, 0)

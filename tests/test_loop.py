@@ -273,6 +273,8 @@ class ApprovalChatModel(CoreSkillModel):
                         "description": "A budget test",
                         "subjects": ["budgets"],
                         "body": "The approval belongs to this turn.",
+                        "standing": True,
+                        "quote": "The user never wrote this.",
                     },
                     "id": "remember-1",
                     "type": "tool_call",
