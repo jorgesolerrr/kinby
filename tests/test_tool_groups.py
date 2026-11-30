@@ -295,7 +295,16 @@ def resumed(
     ("call", "changed"),
     [
         (
-            ("remember", {"description": "Tea", "subjects": ["Jorge"], "body": "Green."}),
+            (
+                "remember",
+                {
+                    "description": "Tea",
+                    "subjects": ["Jorge"],
+                    "body": "Green.",
+                    "standing": True,
+                    "quote": "Never said.",
+                },
+            ),
             'default_states = { memory = "searchable" }',
         ),
         (("write", {"path": "note.txt", "content": "hi"}), 'states = { write = "off" }'),

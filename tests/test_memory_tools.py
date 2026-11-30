@@ -290,6 +290,8 @@ def test_approved_remember_is_recalled_in_a_later_thread(tmp_path: Path) -> None
                                 "description": "Jorge prefers small modules",
                                 "subjects": ["Jorge", "coding preferences"],
                                 "body": "Jorge prefers small modules with one reason to change.",
+                                "standing": True,
+                                "quote": "I like small modules.",
                             },
                             "id": "remember-1",
                             "type": "tool_call",
@@ -371,6 +373,8 @@ def test_approved_remember_is_recalled_in_a_later_thread(tmp_path: Path) -> None
                     "description": "Jorge prefers small modules",
                     "subjects": ["Jorge", "coding preferences"],
                     "body": "Jorge prefers small modules with one reason to change.",
+                    "standing": True,
+                    "quote": "I like small modules.",
                 },
                 write=True,
             ),
@@ -490,6 +494,8 @@ def test_denied_remember_returns_an_error_and_the_turn_continues(tmp_path: Path)
                                 "description": "Jorge prefers small modules",
                                 "subjects": ["Jorge", "coding preferences"],
                                 "body": "Jorge prefers small modules with one reason to change.",
+                                "standing": True,
+                                "quote": "I like small modules.",
                             },
                             "id": "remember-1",
                             "type": "tool_call",
@@ -543,6 +549,8 @@ def test_denied_remember_returns_an_error_and_the_turn_continues(tmp_path: Path)
                     "description": "Jorge prefers small modules",
                     "subjects": ["Jorge", "coding preferences"],
                     "body": "Jorge prefers small modules with one reason to change.",
+                    "standing": True,
+                    "quote": "I like small modules.",
                 },
                 write=True,
             ),
@@ -649,7 +657,7 @@ def test_forget_hides_the_node_from_a_later_search_in_the_same_turn(
 
 
 @pytest.mark.parametrize(
-    ("name", "arguments"),
+    ("name", "arguments", "rule"),
     [
         (
             "remember",
@@ -658,14 +666,16 @@ def test_forget_hides_the_node_from_a_later_search_in_the_same_turn(
                 "subjects": ["Jorge", "coding preferences"],
                 "body": "Jorge prefers small modules with one reason to change.",
             },
+            "remember",
         ),
-        ("forget", {"node": _NODE}),
+        ("forget", {"node": _NODE}, "mode.read-only.write"),
     ],
 )
 def test_read_only_denies_memory_write_tools(
     tmp_path: Path,
     name: str,
     arguments: dict[str, object],
+    rule: str,
 ) -> None:
     async def scenario() -> None:
         instance = _instance_with_episode(tmp_path)
@@ -720,7 +730,7 @@ def test_read_only_denies_memory_write_tools(
         ) == ToolResult(
             call_id=f"{name}-1",
             name=name,
-            output=f'Tool "{name}" was denied by policy rule "mode.read-only.write".',
+            output=f'Tool "{name}" was denied by policy rule "{rule}".',
             error=True,
         )
         assert GraphStore(instance.path).recall("deployment")

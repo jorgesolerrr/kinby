@@ -175,6 +175,7 @@ from kinby.memory import (
 )
 from kinby.memory.consolidation import consolidate_tool, consolidation_step
 from kinby.memory.learning_review import learning_review_step
+from kinby.memory.quote import quoted
 from kinby.memory.reflection import reflection_step
 from kinby.plugins.browser import BrowserService
 from kinby.plugins.browser_tools import browser_takeover, browser_tools
@@ -371,6 +372,8 @@ class _ToolStep:
     read_only: list[str]
     seen_urls: set[str]
     saved_outputs: Path
+    #: What the user wrote in the thread, read only for a call that needs it.
+    user_messages: Callable[[], list[str]]
 
     def call(self, call_id: str, name: str, arguments: dict[str, JsonValue]) -> ToolCall:
         """A call to the tool *name*, which writes when that tool does or when the turn has no
@@ -424,9 +427,23 @@ class _ToolStep:
                     call.arguments.get("id"),
                     call.arguments.get("page"),
                 ),
+                quoted=self._quoted(call, tool),
                 seen_urls=self.seen_urls,
                 saved_outputs=self.saved_outputs,
             )
+        )
+
+    def _quoted(self, call: ToolCall, tool: Tool | None) -> bool:
+        """Whether *call* is a standing remember on a turn the user started whose quote is in
+        what the user wrote in the thread."""
+        quote = call.arguments.get("quote")
+        return (
+            tool is not None
+            and tool.remember
+            and self.context.user_started
+            and call.arguments.get("standing") is True
+            and isinstance(quote, str)
+            and quoted(quote, self.user_messages())
         )
 
 
@@ -897,6 +914,8 @@ class LangGraphRunner:
             self._today(),
             index,
             standing=standing,
+            memory_tools=self._workbench_skills is None
+            and self._instance.manifest.tools.states(BuiltInToolGroup.MEMORY).on,
             owner_memory=self._owner_memory is not None,
         )
 
@@ -1705,6 +1724,9 @@ class LangGraphRunner:
             read_only=list(state.read_only),
             seen_urls=_seen_urls(state.messages),
             saved_outputs=turn_outputs(self._instance.manifest.state_dir, state.turn.turn_id),
+            user_messages=lambda: _user_messages(
+                self._event_log.thread_events(state.turn.thread_id), state.turn
+            ),
         )
         message_index = len(state.messages) - 1
         calls: list[ToolCallResolution] = []
@@ -2057,6 +2079,18 @@ def _seen_urls(messages: Sequence[AnyMessage]) -> set[str]:
         )
         for url in _urls(message.text)
     }
+
+
+def _user_messages(events: Sequence[Event], turn: PreparedTurnRequest) -> list[str]:
+    """What the user wrote in the thread of *events*: the message of each turn the user started,
+    and the running *turn*'s. A wake's framing and what memory or a skill added to it are not
+    the user's words."""
+    written = [
+        event.payload.message
+        for event in events
+        if isinstance(event.payload, TurnStarted) and isinstance(event.payload.origin, UserOrigin)
+    ]
+    return [*written, turn.message] if isinstance(turn.origin, UserOrigin) else written
 
 
 def _urls(text: str) -> set[str]:
