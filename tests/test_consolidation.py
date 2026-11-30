@@ -46,6 +46,7 @@ from kinby.memory import (
     MemoryNode,
     NodeId,
     RecapDraft,
+    RecappedRun,
     RecappedTurn,
     RecapWriter,
 )
@@ -55,6 +56,8 @@ from kinby.plugins.routines import load_routine
 from tests.test_recap import ScriptedRecapModel
 from tests.test_routines import instance_at, no_recap, routine_file, unused_recap
 from tests.test_scheduler import FakeClock, call, runtime
+from tests.test_standing_facts import _LABEL as STANDING_LABEL
+from tests.test_standing_facts import _Instance as StandingInstance
 
 _LENS = "Look for lessons the episodes repeat."
 _DAY = date(2026, 9, 1)
@@ -116,6 +119,9 @@ def episode(
     recorded_on: date = _DAY,
     subjects: tuple[str, ...] = ("billing",),
     workbench: str | None = None,
+    *,
+    statements: tuple[str, ...] = (),
+    recaps: RecappedTurn | RecappedRun | None = None,
 ) -> NodeId:
     return GraphStore(instance.path).remember(
         Episode(
@@ -124,9 +130,10 @@ def episode(
             description=description,
             subjects=subjects,
             body=f"## What happened\n{description}.",
-            recaps=RecappedTurn(uuid4(), uuid4()),
+            recaps=recaps or RecappedTurn(uuid4(), uuid4()),
             tools=(),
             workbench=workbench,
+            statements=statements,
         )
     )
 
@@ -157,15 +164,21 @@ def fact(
 
 
 def learned(
-    description: str, *sources: NodeId, supersedes: tuple[NodeId, ...] = ()
+    description: str,
+    *sources: NodeId,
+    supersedes: tuple[NodeId, ...] = (),
+    quote: str | None = None,
 ) -> dict[str, object]:
-    return {
+    written: dict[str, object] = {
         "description": description,
         "subjects": ["billing"],
         "body": f"{description}.",
         "sources": list(sources),
         "supersedes": list(supersedes),
     }
+    if quote is not None:
+        written["quote"] = quote
+    return written
 
 
 async def _fire(
@@ -921,6 +934,7 @@ def test_a_recap_caught_up_late_reads_the_stage_from_the_turn(tmp_path: Path, st
         keep=True,
         description="Digested the week",
         subjects=("week",),
+        statements=(),
         happened="Read the week's notes.",
         decided="Nothing.",
         retrospective="Nothing.",
@@ -1199,3 +1213,154 @@ def test_the_shipped_stage_body_is_the_lens_inside_the_frame(tmp_path: Path) -> 
     assert DEFAULT_CONSOLIDATION_LENS not in edited.wake
     assert monday in edited.wake
     assert "consolidate" in edited.tools
+
+
+_SAID = "I prefer invoices as PDF, never Word"
+
+
+def test_a_standing_fact_cites_the_one_episode_that_records_the_users_statement(
+    tmp_path: Path,
+) -> None:
+    instance = instance_at(tmp_path)
+    consolidation_stage(instance)
+    told = episode(instance, "The user said how they want invoices", statements=(_SAID,))
+    model = ConsolidatingModel([learned("Invoices as PDF", told, quote=_SAID)])
+
+    events = fire(instance, model)
+
+    assert [framed["statements"] for framed in framed(events)["episodes"]] == [[_SAID]]
+    assert "may cite that one episode alone" in model.wake
+    [covering] = consolidated(events)
+    [written] = covering.facts
+    standing = GraphStore(instance.path).open(written)
+    assert isinstance(standing, Fact)
+    assert (standing.standing, standing.quote, standing.sources) == (True, _SAID, (told,))
+    assert standing.marked_by_hand is False
+    assert 'Standing facts written: "Invoices as PDF".' in consolidate_result(events).output
+    assert "dream report" in model.wake
+
+
+@pytest.mark.parametrize("quote", ["I prefer invoices as Word", "invoices as PDF"])
+def test_a_standing_fact_quoting_no_statement_of_its_episode_is_refused(
+    tmp_path: Path, quote: str
+) -> None:
+    instance = instance_at(tmp_path)
+    consolidation_stage(instance)
+    told = episode(instance, "The user said how they want invoices", statements=(_SAID,))
+    model = ConsolidatingModel([learned("Invoices as PDF", told, quote=quote)])
+
+    events = fire(instance, model)
+
+    result = consolidate_result(events)
+    assert result.error
+    assert "quotes no statement" in result.output
+    assert consolidated(events) == []
+    assert [node.node for node in GraphStore(instance.path).nodes()] == [told]
+
+
+@pytest.mark.parametrize(
+    ("recaps", "workbench"),
+    [(RecappedRun(uuid4(), 1), None), (None, "cec-backend")],
+    ids=["factory run", "workbench"],
+)
+def test_an_episode_of_a_factory_run_or_a_workbench_backs_no_standing_fact(
+    tmp_path: Path, recaps: RecappedRun | None, workbench: str | None
+) -> None:
+    instance = instance_at(tmp_path)
+    consolidation_stage(instance)
+    told = episode(
+        instance,
+        "The run read how invoices go",
+        workbench=workbench,
+        statements=(_SAID,),
+        recaps=recaps,
+    )
+    model = ConsolidatingModel([learned("Invoices as PDF", told, quote=_SAID)])
+
+    events = fire(instance, model)
+
+    result = consolidate_result(events)
+    assert result.error
+    assert "factory run or one marked with a workbench" in result.output
+    assert consolidated(events) == []
+
+
+@pytest.mark.parametrize("by_hand", [True, False], ids=["marked", "unmarked"])
+def test_a_fact_taking_the_place_of_a_hand_marked_fact_keeps_the_users_mark(
+    tmp_path: Path, by_hand: bool
+) -> None:
+    instance = instance_at(tmp_path)
+    consolidation_stage(instance)
+    memory = GraphStore(instance.path)
+    old = memory.open(fact(instance, "Invoices go out as PDF", ("billing",)))
+    assert isinstance(old, Fact)
+    memory.remember(replace(old, standing=by_hand, marked_by_hand=True))
+    told = episode(instance, "The user said how they want invoices", statements=(_SAID,))
+    again = episode(instance, "Sent the invoices as PDF again")
+    # Each learned fact asks for the mark the user did not choose.
+    replacing = (
+        learned("Invoices as PDF", told, again, supersedes=(old.node,))
+        if by_hand
+        else learned("Invoices as PDF", told, supersedes=(old.node,), quote=_SAID)
+    )
+
+    [covering] = consolidated(fire(instance, ConsolidatingModel([replacing])))
+
+    [written] = covering.facts
+    replaced = memory.open(written)
+    assert isinstance(replaced, Fact)
+    assert (replaced.standing, replaced.marked_by_hand) == (by_hand, True)
+
+
+@pytest.mark.parametrize("forgotten_fact", ["learned", "remembered"])
+def test_a_standing_fact_the_user_forgot_is_not_written_back(
+    tmp_path: Path, forgotten_fact: str
+) -> None:
+    instance = instance_at(tmp_path)
+    consolidation_stage(instance)
+    told = episode(
+        instance,
+        "The user said how they want invoices",
+        _DAY - timedelta(days=30),
+        statements=(_SAID,),
+    )
+    fire(instance, ConsolidatingModel())
+    memory = GraphStore(instance.path)
+    gone = Fact(
+        node=new_node_id(_DAY - timedelta(days=30), "Invoices as PDF"),
+        date=_DAY - timedelta(days=30),
+        description="Invoices as PDF",
+        subjects=("invoices",),
+        body="Invoices as PDF.",
+        thread=uuid4(),
+        sources=(told,) if forgotten_fact == "learned" else (),
+        standing=True,
+        quote=_SAID,
+    )
+    memory.remember(gone)
+    memory.forget(gone.node, _FORGOTTEN_ON)
+    episode(instance, "Billing retries failed cards")
+    before = memory.nodes()
+    model = ConsolidatingModel([learned("Invoices go as PDF", told, quote=_SAID)])
+
+    events = fire(instance, model)
+
+    assert told in model.wake
+    result = consolidate_result(events)
+    assert result.error
+    assert 'Fact "Invoices go as PDF" writes back a forgotten fact' in result.output
+    assert consolidated(events) == []
+    assert memory.nodes() == before
+
+
+def test_a_standing_fact_consolidation_wrote_is_in_the_next_turns_standing_section(
+    tmp_path: Path,
+) -> None:
+    kinby = StandingInstance(tmp_path)
+    consolidation_stage(kinby.instance)
+    told = episode(kinby.instance, "The user said how they want invoices", statements=(_SAID,))
+    fire(kinby.instance, ConsolidatingModel([learned("Invoices as PDF", told, quote=_SAID)]))
+
+    prompt = asyncio.run(kinby.turn_prompt())
+
+    assert prompt.index(STANDING_LABEL) < prompt.index("## Invoices as PDF")

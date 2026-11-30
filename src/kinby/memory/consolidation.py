@@ -13,7 +13,8 @@ from pydantic import TypeAdapter
 from pydantic.dataclasses import dataclass
 
 from kinby.contracts import EventType, MemoryConsolidated, NodeId, ToolResult
-from kinby.memory.facade import Episode, Fact, new_node_id
+from kinby.memory.facade import Episode, Fact, RecappedRun, new_node_id
+from kinby.memory.quote import quoted
 from kinby.plugins.tools import Tool, tool
 
 if TYPE_CHECKING:
@@ -34,7 +35,11 @@ MIN_SOURCES = 2
 _RULES = (
     "Write a fact for a lesson or detail several episodes repeat, and an area fact for an area "
     "of the work they share: where it lives, what was decided about it, and why. A fact cites "
-    "at least two episodes, so one episode alone makes no fact.",
+    "at least two episodes, so one episode alone makes no fact, except a standing fact.",
+    "A standing fact is something the user stated about themselves or about how they want work "
+    "done, which applies whatever the task. Write one from an episode's statements: its quote is "
+    "one of them, copied exactly, and it may cite that one episode alone. An episode of a "
+    "factory run or one marked with a workbench backs no standing fact.",
     "Every fact cites as sources the episodes it was learned from: episodes of this batch, "
     "earlier episodes, or the sources of a fact shown here.",
     "Earlier episodes were reviewed on another night and taught no fact alone. Cite one with "
@@ -50,13 +55,15 @@ _RULES = (
     "Earlier episodes show their description and subjects only.",
     "Write nothing the episodes do not support. A batch that teaches nothing needs no fact.",
     "The user forgot the forgotten facts: do not write them back. A fact citing a forgotten "
-    "fact's sources is refused unless it also cites an episode recorded after the forget.",
+    "fact's sources or quoting its quote is refused unless it also cites an episode recorded "
+    "after the forget.",
 )
 _CONTRACT = (
     "Call consolidate once with every fact. The call covers every episode of this batch, "
     "including those that produced no fact. A refused call writes nothing and covers nothing. "
     "A fact citing the sources of a fact shown here, or superseding one, that changed since this "
-    "frame is skipped, and the episodes it cites stay uncovered."
+    "frame is skipped, and the episodes it cites stay uncovered. Your final message is the dream "
+    "report: each fact written, with its sources, and the standing facts among them."
 )
 
 
@@ -70,6 +77,8 @@ class LearnedFact:
     sources: tuple[NodeId, ...]
     #: The facts shown in the frame this one replaces.
     supersedes: tuple[NodeId, ...] = ()
+    #: One statement a source episode records, which makes the fact standing.
+    quote: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +88,7 @@ class _FramedEpisode:
     description: str
     subjects: tuple[str, ...]
     body: str
+    statements: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -151,6 +161,8 @@ class _Consolidated:
     facts: tuple[NodeId, ...]
     episodes: tuple[NodeId, ...]
     changed: tuple[NodeId, ...]
+    #: The descriptions of the standing facts written.
+    standing: tuple[str, ...]
 
 
 _FRAME = TypeAdapter(_ConsolidationFrame)
@@ -232,12 +244,13 @@ def consolidate_tool(
         """Write this consolidation's facts and cover every episode of its batch.
 
         Each fact cites as sources at least two episodes it was learned from: episodes of the
-        batch, earlier episodes the frame shows, or the sources of a fact it shows. A fact
-        citing a forgotten fact's sources is refused unless it also cites an episode recorded
-        after the forget. A fact supersedes the facts the frame shows that it replaces, which
-        then leave recall. Call with no facts when the batch teaches nothing. A refused call
-        writes nothing and covers nothing. A fact citing the sources of a shown fact, or
-        superseding one, that changed since the frame is skipped, and the episodes it cites
+        batch, earlier episodes the frame shows, or the sources of a fact it shows. A standing
+        fact quotes one statement of a source episode, and may cite that episode alone. A fact
+        citing a forgotten fact's sources or quoting its quote is refused unless it also cites an
+        episode recorded after the forget. A fact supersedes the facts the frame shows that it
+        replaces, which then leave recall. Call with no facts when the batch teaches nothing. A
+        refused call writes nothing and covers nothing. A fact citing the sources of a shown fact,
+        or superseding one, that changed since the frame is skipped, and the episodes it cites
         stay uncovered.
         """
         frame = await asyncio.to_thread(_turn_frame, log, thread_id, turn_id)
@@ -250,6 +263,9 @@ def consolidate_tool(
             f"Wrote {len(consolidated.facts)} facts "
             f"and covered {len(consolidated.episodes)} episodes."
         )
+        if consolidated.standing:
+            standing = ", ".join(f'"{description}"' for description in consolidated.standing)
+            report += f" Standing facts written: {standing}."
         if consolidated.changed:
             changed = ", ".join(f'"{node}"' for node in consolidated.changed)
             report += (
@@ -314,6 +330,7 @@ def _frame(
                 description=episode.description,
                 subjects=episode.subjects,
                 body=episode.body,
+                statements=episode.statements,
             )
             for episode in batch
         ),
@@ -374,15 +391,6 @@ def _ranked[N: (Episode, Fact)](subjects: Collection[_Key], nodes: list[N]) -> l
     )
 
 
-def _forgotten_on(subjects: Collection[str], forgotten: list[ForgottenFact]) -> list[ForgottenFact]:
-    """The forgotten facts on any of *subjects*, which are casefolded."""
-    return [
-        gone
-        for gone in forgotten
-        if any(subject.casefold() in subjects for subject in gone.fact.subjects)
-    ]
-
-
 def _about(key: _Key, nodes: list[Episode] | list[Fact]) -> tuple[NodeId, ...]:
     return tuple(node.node for node in nodes if key in _keys(node))
 
@@ -434,15 +442,25 @@ def _write(
         if node not in framed_facts
     ]
     for fact in kept:
-        if len(set(fact.sources)) < MIN_SOURCES:
+        cited = [episodes[source] for source in fact.sources if source in episodes]
+        if fact.quote is None and len(set(fact.sources)) < MIN_SOURCES:
             refusals.append(f'Fact "{fact.description}" cites fewer than {MIN_SOURCES} episodes.')
-        elif any(
-            _writes_back(fact, gone, episodes)
-            for gone in _forgotten_on({subject.casefold() for subject in fact.subjects}, forgotten)
+        elif fact.quote is not None and any(_off_the_instance(episode) for episode in cited):
+            refusals.append(
+                f'Standing fact "{fact.description}" cites an episode of a factory run or one '
+                "marked with a workbench."
+            )
+        elif fact.quote is not None and not any(
+            fact.quote in episode.statements for episode in cited
         ):
             refusals.append(
-                f'Fact "{fact.description}" cites a forgotten fact\'s sources '
-                "and no episode recorded after the forget."
+                f'Standing fact "{fact.description}" quotes no statement its source episodes '
+                "record."
+            )
+        elif any(_writes_back(fact, gone, episodes) for gone in forgotten):
+            refusals.append(
+                f'Fact "{fact.description}" writes back a forgotten fact '
+                "and cites no episode recorded after the forget."
             )
         for source in fact.sources:
             if source not in frame.citable:
@@ -451,28 +469,48 @@ def _write(
                 refusals.append(f'Source "{source}" is not an episode.')
     if refusals:
         raise ConsolidationRefused(" ".join(("Nothing was written.", *refusals)))
-    written = tuple(
-        graph.remember(
-            Fact(
-                node=new_node_id(learned_on, fact.description),
-                date=learned_on,
-                description=fact.description,
-                subjects=fact.subjects,
-                body=fact.body,
-                thread=thread_id,
-                sources=fact.sources,
-                workbench=_shared_workbench(episodes[source] for source in fact.sources),
-                supersedes=fact.supersedes,
-            )
-        )
-        for fact in kept
-    )
+    written = [_learned(fact, live, episodes, thread_id, learned_on) for fact in kept]
+    for fact in written:
+        graph.remember(fact)
     uncovered = {source for fact in facts if replacing[fact] for source in fact.sources}
     return _Consolidated(
-        facts=written,
+        facts=tuple(fact.node for fact in written),
         episodes=tuple(episode for episode in frame.batch if episode not in uncovered),
         changed=tuple(dict.fromkeys(node for nodes in replacing.values() for node in nodes)),
+        standing=tuple(fact.description for fact in written if fact.standing),
     )
+
+
+def _learned(
+    fact: LearnedFact,
+    live: dict[NodeId, Fact],
+    episodes: dict[NodeId, Episode],
+    thread_id: UUID,
+    learned_on: date,
+) -> Fact:
+    """The fact *fact* writes, standing when it quotes a statement, unless a fact it supersedes
+    holds a mark the user set by hand, which it keeps."""
+    by_hand = [live[node] for node in fact.supersedes if live[node].marked_by_hand]
+    marked = max(by_hand, key=lambda old: (old.date, old.node), default=None)
+    return Fact(
+        node=new_node_id(learned_on, fact.description),
+        date=learned_on,
+        description=fact.description,
+        subjects=fact.subjects,
+        body=fact.body,
+        thread=thread_id,
+        sources=fact.sources,
+        workbench=_shared_workbench(episodes[source] for source in fact.sources),
+        supersedes=fact.supersedes,
+        standing=fact.quote is not None if marked is None else marked.standing,
+        quote=fact.quote,
+        marked_by_hand=marked is not None,
+    )
+
+
+def _off_the_instance(episode: Episode) -> bool:
+    """Whether *episode* recaps a factory run or work on a workbench, not the user's own turn."""
+    return isinstance(episode.recaps, RecappedRun) or episode.workbench is not None
 
 
 def _shared_workbench(sources: Iterable[Episode]) -> str | None:
@@ -483,11 +521,17 @@ def _shared_workbench(sources: Iterable[Episode]) -> str | None:
 
 
 def _writes_back(fact: LearnedFact, gone: ForgottenFact, episodes: dict[NodeId, Episode]) -> bool:
-    """Whether *fact* relearns *gone* from its sources with nothing recorded since the forget.
+    """Whether *fact* relearns *gone*, from its sources or its quote, with nothing recorded since
+    the forget.
 
     A tombstone with no forget day lets no episode count as recorded after it.
     """
-    if not set(fact.sources) & set(gone.fact.sources):
+    same_quote = (
+        fact.quote is not None
+        and gone.fact.quote is not None
+        and quoted(fact.quote, [gone.fact.quote])
+    )
+    if not (set(fact.sources) & set(gone.fact.sources) or same_quote):
         return False
     return not any(
         gone.forgotten_on is not None

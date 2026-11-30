@@ -77,6 +77,8 @@ class Episode(_MemoryNode):
     tools: tuple[str, ...]
     #: The workbench of the line whose run it recaps. None on a turn's or an older run's.
     workbench: str | None = None
+    #: The preferences and personal details the user stated in the turn, in their own words.
+    statements: tuple[str, ...] = ()
 
 
 type MemoryNode = Fact | Episode

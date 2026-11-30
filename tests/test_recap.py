@@ -201,6 +201,7 @@ def test_kept_draft_writes_narrative_episode_and_token_marker(tmp_path: Path) ->
                 keep=True,
                 description="Compared the trip weather",
                 subjects=("Quito", "Cuenca"),
+                statements=(),
                 happened="Compared forecasts for the planned stops.",
                 decided="Pack for cool weather.",
                 retrospective="Check rain as well as temperature next time.",
@@ -318,6 +319,7 @@ def test_recap_model_receives_the_turn_frame_as_a_user_message(tmp_path: Path) -
                 keep=False,
                 description="Routine weather check",
                 subjects=(),
+                statements=(),
                 happened="",
                 decided="",
                 retrospective="",
@@ -395,6 +397,7 @@ def test_what_the_home_instance_reads_through_the_hub_stays_out_of_its_recap(
                 keep=True,
                 description="Read alice's memory",
                 subjects=("alice",),
+                statements=(),
                 happened="Read alice's memory.",
                 decided="Nothing.",
                 retrospective="Nothing.",
@@ -441,6 +444,7 @@ def test_discarded_draft_writes_marker_without_episode(tmp_path: Path) -> None:
                 keep=False,
                 description="Routine weather check",
                 subjects=("weather",),
+                statements=(),
                 happened="Checked the weather.",
                 decided="Nothing changed.",
                 retrospective="Nothing to change.",
@@ -498,6 +502,7 @@ def test_recap_draft_rejects_an_empty_description_outside_its_json_schema() -> N
             keep=True,
             description="",
             subjects=(),
+            statements=(),
             happened="",
             decided="",
             retrospective="",
@@ -660,6 +665,7 @@ def test_catch_up_retries_a_failed_recap_and_writes_its_marker(tmp_path: Path) -
                 keep=True,
                 description="Retried the failed recap",
                 subjects=(),
+                statements=(),
                 happened="The turn ran a test command.",
                 decided="Keep the result.",
                 retrospective="The first recap provider failed.",
@@ -701,6 +707,7 @@ def test_recap_model_selection_reloads_the_manifest_for_each_turn(tmp_path: Path
                 keep=False,
                 description="Routine turn",
                 subjects=(),
+                statements=(),
                 happened="",
                 decided="",
                 retrospective="",
@@ -780,6 +787,7 @@ def test_recap_lens_reloads_for_each_turn(tmp_path: Path) -> None:
                 keep=False,
                 description="Routine turn",
                 subjects=(),
+                statements=(),
                 happened="",
                 decided="",
                 retrospective="",
@@ -1674,6 +1682,7 @@ _RUN_DRAFT = RecapDraft(
     keep=True,
     description="Recapped factory runs in the memory recap",
     subjects=("memory recap", "src/kinby/memory/recap.py"),
+    statements=(),
     happened="Issue 7 is done: a run stop writes an episode.",
     decided="Share the recap worker between turns and runs.",
     retrospective="Run the linter before the checks step.",
@@ -2378,3 +2387,105 @@ def test_a_trace_only_run_recap_lists_the_files_changed(tmp_path: Path) -> None:
         )
 
     asyncio.run(scenario())
+
+
+class ChatRunner:
+    """Answer in text and call no tool, as a turn where the user only tells something."""
+
+    async def run(self, turn: PreparedTurnRequest, context: TurnContext) -> TurnOutcome:
+        await context.emit(MessageDelta(text="Noted."))
+        return TurnOutcome(input_tokens=4, output_tokens=2)
+
+    resume = does_not_park
+    restore = cannot_restore
+    routine_mode = no_routines
+
+
+def _chat_draft(*, keep: bool, statements: tuple[str, ...]) -> RecapDraft:
+    return RecapDraft(
+        keep=keep,
+        description="The user prefers invoices as PDF",
+        subjects=("invoices",),
+        statements=statements,
+        happened="The user said how they want invoices.",
+        decided="Send invoices as PDF.",
+        retrospective="Nothing.",
+    )
+
+
+def _recap_chat(
+    tmp_path: Path, message: str, draft: RecapDraft
+) -> tuple[MemoryRecapped, ScriptedRecapModel]:
+    """Recap a closed turn where the user wrote *message* and the recap model returned *draft*."""
+    model = ScriptedRecapModel(draft, input_tokens=5, output_tokens=2)
+
+    async def scenario() -> MemoryRecapped:
+        state_dir = tmp_path / ".state"
+        event_log = EventLog(state_dir)
+        recap = RecapWriter(
+            event_log,
+            GraphStore(tmp_path),
+            _instance(tmp_path, policy="every-turn"),
+            model_factory=lambda _: model,
+        )
+        dispatcher = build_dispatcher(
+            state_dir,
+            event_log=event_log,
+            turns=TurnConfig(fixed_turn_preparation, fixed_permission_ceiling, ChatRunner(), recap),
+        )
+        created = await dispatcher.dispatch("thread.create", {}, {Scope.THREAD_OPERATE})
+        assert isinstance(created, ThreadCreateResult)
+        await dispatcher.dispatch(
+            "thread.turn.start",
+            {"thread_id": created.id, "message": message},
+            {Scope.THREAD_OPERATE},
+        )
+        events = (await event_log.subscribe(created.id)).items
+        async with asyncio.timeout(5):
+            async for event in events:
+                if isinstance(event.payload, MemoryRecapped):
+                    await events.aclose()
+                    return event.payload
+        raise AssertionError("The turn was never recapped.")
+
+    return asyncio.run(scenario()), model
+
+
+def test_a_turn_where_the_user_only_states_a_preference_is_kept_with_the_statement(
+    tmp_path: Path,
+) -> None:
+    said = "From now on   I prefer invoices as PDF,\nnever Word."
+    marker, model = _recap_chat(
+        tmp_path,
+        said,
+        _chat_draft(keep=False, statements=("i prefer invoices as PDF, never Word",)),
+    )
+
+    assert marker.node is not None
+    episode = GraphStore(tmp_path).open(marker.node)
+    assert isinstance(episode, Episode)
+    assert episode.statements == ("i prefer invoices as PDF, never Word",)
+    [frame] = model.calls[0]
+    assert "states a preference or a personal detail" in str(frame.content)
+
+
+def test_a_statement_the_user_never_wrote_is_dropped_from_the_episode(tmp_path: Path) -> None:
+    marker, _ = _recap_chat(
+        tmp_path,
+        "I prefer invoices as PDF. Also, check the weather.",
+        _chat_draft(keep=True, statements=("I prefer invoices as PDF", "Always send them to Ana")),
+    )
+
+    assert marker.node is not None
+    episode = GraphStore(tmp_path).open(marker.node)
+    assert isinstance(episode, Episode)
+    assert episode.statements == ("I prefer invoices as PDF",)
+
+
+def test_trivial_chat_with_no_statement_writes_no_episode(tmp_path: Path) -> None:
+    marker, _ = _recap_chat(
+        tmp_path, "Thanks, that's all.", _chat_draft(keep=False, statements=("Always use Word",))
+    )
+
+    assert marker.node is None
+    assert not (tmp_path / "memory" / "graph").exists()
