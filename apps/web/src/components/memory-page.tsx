@@ -30,7 +30,14 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
   Item,
@@ -42,6 +49,7 @@ import {
 } from "@/components/ui/item"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
+import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { usePace } from "@/hooks/use-pace"
@@ -91,9 +99,9 @@ const focus = (element: HTMLElement | null) => element?.focus()
 /**
  * An instance's memory: the profile as one row, then the knowledge graph's nodes as rows, newest
  * first, narrowed by the filters above them. A row unfolds under itself to its node, where the user
- * corrects or forgets it, one row at a time. A link can name the node to unfold first. Add fact
- * opens a form at the top of the list. Each section reads when the page opens and after each write,
- * the graph also on Refresh, and neither polls.
+ * corrects, forgets or marks it standing, one row at a time. A link can name the node to unfold
+ * first. Add fact opens a form at the top of the list. Each section reads when the page opens and
+ * after each write, the graph also on Refresh, and neither polls.
  */
 export function MemoryPage({
   client,
@@ -199,7 +207,7 @@ function KnowledgeGraph({
     <SectionFrame
       variant="page"
       title="Knowledge graph"
-      lead="The facts and episodes the instance remembers, newest first."
+      lead="The facts and episodes the instance remembers, newest first. A standing fact is in every turn's context."
       actions={
         <Button size="sm" disabled={adding} onClick={() => setAdding(true)}>
           <PlusIcon data-icon="inline-start" />
@@ -351,8 +359,13 @@ function FilterBar({
   )
 }
 
-function listedDetail({ date, subjects, source }: NodeSummary): string {
-  return [date, subjects.join(", "), source === "user" && "added by you"]
+function listedDetail({ date, subjects, source, standing, marked_by_hand }: NodeSummary): string {
+  return [
+    date,
+    subjects.join(", "),
+    source === "user" && "added by you",
+    standing === true && marked_by_hand === true && "marked by you",
+  ]
     .filter(Boolean)
     .join(" · ")
 }
@@ -419,7 +432,11 @@ function NodeRow({
           {shown !== undefined && <KindIcon kind={shown.kind} />}
         </ItemMedia>
         <ItemContent className="min-w-0">
-          <ItemTitle>{description}</ItemTitle>
+          <ItemTitle>
+            {description}
+            {shown?.standing === true && <Badge variant="secondary">Standing</Badge>}
+            {shown?.left_out === true && <Badge variant="attention">Left out</Badge>}
+          </ItemTitle>
           {shown !== undefined && (
             <ItemDescription lines="one">{listedDetail(shown)}</ItemDescription>
           )}
@@ -457,9 +474,9 @@ function NodeRow({
 
 /**
  * What an unfolded row shows of its node. A subject chip narrows the list to that subject. A fact
- * can be corrected, and any node forgotten. `onWritten` hears the fact a correction wrote, or
- * nothing after a forget, and `onGone` hears that the node was forgotten before the write reached
- * it.
+ * can be corrected and marked standing or cleared, and any node forgotten. `onWritten` hears the
+ * fact a correction or a mark wrote, or nothing after a forget, and `onGone` hears that the node was
+ * forgotten before the write reached it.
  */
 function NodeDetails({
   client,
@@ -481,6 +498,7 @@ function NodeDetails({
   const { node } = opened
   const [correcting, setCorrecting] = useState(false)
   const [forgetting, setForgetting] = useState(false)
+  const [marking, setMarking] = useState(false)
   const [failure, setFailure] = useState<unknown>()
 
   if (correcting) {
@@ -515,6 +533,18 @@ function NodeDetails({
       setForgetting(false)
     }
   }
+  const mark = async (standing: boolean) => {
+    setMarking(true)
+    setFailure(undefined)
+    try {
+      const marked = await unlessGone(client.call("memory.standing.set", { node, standing }))
+      if (marked === "gone") onGone()
+      else onWritten(marked.node)
+    } catch (error) {
+      setFailure(error)
+      setMarking(false)
+    }
+  }
   return (
     <>
       {failure !== undefined && <Failure error={failure} />}
@@ -533,16 +563,24 @@ function NodeDetails({
         </div>
       )}
       <p className="whitespace-pre-wrap">{opened.body}</p>
+      {opened.quote != null && (
+        <blockquote className="border-l-2 pl-3 text-muted-foreground italic">
+          &ldquo;{opened.quote}&rdquo;
+        </blockquote>
+      )}
       {opened.tools !== null && opened.tools.length > 0 && (
         <p className="text-muted-foreground">Tool path: {opened.tools.join(" → ")}</p>
       )}
       <Origin client={client} clock={clock} instanceId={instanceId} opened={opened} />
+      {opened.kind === "fact" && (
+        <StandingMark opened={opened} disabled={marking || forgetting} onMark={mark} />
+      )}
       <div className="flex flex-wrap gap-2">
         {opened.kind === "fact" && (
           <Button
             variant="outline"
             size="sm"
-            disabled={forgetting}
+            disabled={forgetting || marking}
             onClick={() => setCorrecting(true)}
           >
             <PencilIcon data-icon="inline-start" />
@@ -551,7 +589,7 @@ function NodeDetails({
         )}
         <AlertDialog>
           <AlertDialogTrigger
-            render={<Button variant="destructive" size="sm" disabled={forgetting} />}
+            render={<Button variant="destructive" size="sm" disabled={forgetting || marking} />}
           >
             {forgetting ? (
               <Spinner data-icon="inline-start" />
@@ -577,6 +615,41 @@ function NodeDetails({
         </AlertDialog>
       </div>
     </>
+  )
+}
+
+/**
+ * A fact's standing mark as a switch. Its line says who set the mark, and flags a standing fact the
+ * budget leaves out of the context.
+ */
+function StandingMark({
+  opened,
+  disabled,
+  onMark,
+}: {
+  opened: MemoryOpenResult
+  disabled: boolean
+  onMark: (standing: boolean) => void
+}) {
+  const id = useId()
+  return (
+    <Field orientation="horizontal">
+      <Switch
+        id={id}
+        checked={opened.standing === true}
+        disabled={disabled}
+        onCheckedChange={onMark}
+      />
+      <FieldContent>
+        <FieldLabel htmlFor={id}>Standing fact</FieldLabel>
+        <FieldDescription>
+          {opened.left_out === true
+            ? "It didn't fit the context's budget, so turns don't get it, though a search still finds it. Clear a mark to make room."
+            : "Every turn gets a standing fact in its context. A search finds any fact."}
+          {opened.marked_by_hand === true && " You set this mark, so kinby leaves it as it is."}
+        </FieldDescription>
+      </FieldContent>
+    </Field>
   )
 }
 
