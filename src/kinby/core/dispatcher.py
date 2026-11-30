@@ -450,7 +450,9 @@ def build_dispatcher(
         dispatcher.register(ROUTINE_GRANT_REVOKE, config.revoke_routine_grant)
     if isinstance(turns, ScheduledTurnConfig):
         memory = InstanceMemory(
-            GraphStore(turns.scheduler.instance.path), turns.scheduler.clock, event_log
+            GraphStore(turns.scheduler.instance.path, turns.scheduler.instance.manifest.state_dir),
+            turns.scheduler.clock,
+            event_log,
         )
         dispatcher.register(MEMORY_LIST, memory.list)
         dispatcher.register(MEMORY_SEARCH, memory.search)
@@ -530,7 +532,7 @@ async def turn_config(
     )
     recap = RecapWriter(
         event_log,
-        GraphStore(instance.path),
+        GraphStore(instance.path, instance.manifest.state_dir),
         instance,
         model_override=model_override,
     )

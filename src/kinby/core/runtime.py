@@ -104,7 +104,7 @@ async def boot_instance(
     )
     if turns.recap is not None:
         await turns.recap.catch_up()
-    graph = GraphStore(instance.path)
+    graph = GraphStore(instance.path, instance.manifest.state_dir)
     dispatcher = build_dispatcher(
         instance.manifest.state_dir,
         event_log=event_log,

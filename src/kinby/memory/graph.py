@@ -18,7 +18,7 @@ from kinby.frontmatter import (
     parse_frontmatter,
     render_frontmatter_value,
 )
-from kinby.instance.layout import GRAPH_DIR, MEMORY_DIR
+from kinby.instance.layout import GRAPH_DIR, MEMORY_DIR, MEMORY_SEARCH_NAME, STATE_DIR
 from kinby.memory.facade import (
     Episode,
     Fact,
@@ -27,6 +27,7 @@ from kinby.memory.facade import (
     RecappedRun,
     RecappedTurn,
 )
+from kinby.memory.search_index import NodeFile, SearchIndex
 
 _logger = logging.getLogger(__name__)
 
@@ -115,8 +116,12 @@ def _searchable(memory: MemoryNode) -> str:
 class GraphStore:
     """The markdown knowledge graph feed for one instance."""
 
-    def __init__(self, instance_path: Path) -> None:
+    def __init__(self, instance_path: Path, state_dir: Path | None = None) -> None:
+        """The graph of the instance at *instance_path*, whose search index lives in *state_dir*,
+        the instance's `.state` unless its manifest names another."""
         self._path = instance_path / MEMORY_DIR / GRAPH_DIR
+        state = instance_path / STATE_DIR if state_dir is None else state_dir
+        self._index = SearchIndex(state / MEMORY_SEARCH_NAME, self._path, _node_file)
 
     def recall(
         self,
@@ -126,27 +131,19 @@ class GraphStore:
         before: date | None = None,
         workbench: str | None = None,
     ) -> tuple[MemoryHit, ...]:
-        """Find graph nodes holding any term of *query* within inclusive date bounds.
+        """Find graph nodes holding any word of *query*, or a word it begins, within inclusive
+        date bounds.
 
-        Nodes holding more distinct terms come first, then the newest, and a query with no terms
+        The best BM25 match over a node's description, subjects and body, and a fact's source
+        episodes' description and subjects, comes first, then the newest. A query with no words
         matches every node. Without a date bound only facts match, and episodes only when no fact
         does (ADR 0074). Recall for a run on *workbench* finds only the nodes marked with it and
         the unmarked; without one, nodes with any mark.
         """
-        terms = set(query.casefold().split())
-        scored = self._matched_terms(terms, after=after, before=before)
-        matches = [
-            memory
-            for memory, matched in sorted(scored, key=lambda pair: pair[1], reverse=True)
-            if (matched or not terms)
-            and (workbench is None or memory.workbench in (None, workbench))
-        ]
+        matches = self._index.search(query, after=after, before=before, workbench=workbench)
         if after is None and before is None:
-            matches = [memory for memory in matches if isinstance(memory, Fact)] or matches
-        return tuple(
-            MemoryHit(memory.node, memory.date, memory.description)
-            for memory in matches[:_RECALL_LIMIT]
-        )
+            matches = [match for match in matches if match.fact] or matches
+        return tuple(match.hit for match in matches[:_RECALL_LIMIT])
 
     def nodes(
         self,
@@ -223,10 +220,8 @@ class GraphStore:
         if not self._path.is_dir():
             return
         for path in self._path.glob("*.md"):
-            try:
-                yield _parse_node(path)
-            except MemoryNodeError:
-                _logger.warning('Skipped graph node "%s": it has invalid frontmatter.', path)
+            if (parsed := _parsed(path)) is not None:
+                yield parsed
 
     def open(self, node: NodeId) -> MemoryNode:
         path = self._node_path(node)
@@ -360,6 +355,20 @@ def _origin(memory: MemoryNode) -> str:
 def _forgotten(document: str) -> bool:
     values, _ = parse_frontmatter(document)
     return _FRONTMATTER.validate_python(values).tombstone
+
+
+def _parsed(path: Path) -> tuple[MemoryNode, _Frontmatter] | None:
+    """The node *path* holds with its frontmatter, or None, with a warning, when it is invalid."""
+    try:
+        return _parse_node(path)
+    except MemoryNodeError:
+        _logger.warning('Skipped graph node "%s": it has invalid frontmatter.', path)
+        return None
+
+
+def _node_file(path: Path) -> NodeFile | None:
+    parsed = _parsed(path)
+    return None if parsed is None else NodeFile(parsed[0], forgotten=parsed[1].tombstone)
 
 
 def _read_node(path: Path) -> MemoryNode | None:

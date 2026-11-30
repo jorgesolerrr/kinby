@@ -644,6 +644,9 @@ class LangGraphRunner:
     def _today(self) -> date:
         return self._clock().date()
 
+    def _memory_graph(self) -> GraphStore:
+        return GraphStore(self._instance.path, self._instance.manifest.state_dir)
+
     def routine_mode(self, name: RoutineName) -> PermissionMode | None:
         routine = self._routine(name)
         return None if routine is None else routine.mode
@@ -874,7 +877,7 @@ class LangGraphRunner:
 
     def _prompt_sections(self, skills: tuple[Skill, ...]) -> tuple[PromptSection, ...]:
         index = (
-            memory_index(GraphStore(self._instance.path))
+            memory_index(self._memory_graph())
             if self._memory_delivery is MemoryDelivery.INDEX
             else None
         )
@@ -1077,7 +1080,7 @@ class LangGraphRunner:
         agent reads their bodies, so their recall is recorded."""
         if self._memory_delivery is not MemoryDelivery.PRE_SEARCH:
             return wake
-        found = deliver_memory(self._memory_delivery, GraphStore(self._instance.path), task)
+        found = deliver_memory(self._memory_delivery, self._memory_graph(), task)
         if found is None:
             return wake
         await emit(MemoryRecalled(nodes=found.recalled))
@@ -1117,7 +1120,7 @@ class LangGraphRunner:
             declared = routine.code_step
             consolidate = (
                 consolidate_tool(
-                    GraphStore(self._instance.path),
+                    self._memory_graph(),
                     self._event_log,
                     turn.thread_id,
                     turn.turn_id,
@@ -1140,18 +1143,16 @@ class LangGraphRunner:
                     self._instance.manifest.workspace.path,
                 )
                 code_step = consolidation_step(
-                    GraphStore(self._instance.path),
+                    self._memory_graph(),
                     self._event_log,
                     today=self._today,
                     prune=unasked.action is GateAction.ALLOW,
                 )
             elif declared == REFLECTION_STEP:
-                code_step = reflection_step(
-                    GraphStore(self._instance.path), self._event_log, routine.name
-                )
+                code_step = reflection_step(self._memory_graph(), self._event_log, routine.name)
             elif declared == LEARNING_REVIEW_STEP:
                 code_step = learning_review_step(
-                    GraphStore(self._instance.path), self._event_log, today=self._today
+                    self._memory_graph(), self._event_log, today=self._today
                 )
                 # The review only reports, so it is offered nothing that writes (ADR 0101).
                 tools = tools.kept(lambda tool: not tool.write)

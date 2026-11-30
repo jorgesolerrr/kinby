@@ -180,7 +180,7 @@ def test_latest_fact_about_a_subject_wins(tmp_path: Path) -> None:
         node_date="2026-08-31",
         description="Picked markdown for memory",
         subjects="memory backend",
-        body="The memory backend will use markdown until evals justify a database.",
+        body="The memory backend will use markdown.",
     )
     memory = _graph_store(tmp_path)
 
@@ -188,7 +188,7 @@ def test_latest_fact_about_a_subject_wins(tmp_path: Path) -> None:
 
     assert isinstance(current, Fact)
     assert current.node == latest
-    assert current.body == ("The memory backend will use markdown until evals justify a database.")
+    assert current.body == "The memory backend will use markdown."
 
 
 def test_recall_returns_no_guess_for_a_non_matching_query(tmp_path: Path) -> None:
@@ -330,6 +330,143 @@ def test_recall_finds_a_fact_by_its_source_episodes(tmp_path: Path) -> None:
     assert [hit.node for hit in graph.recall("pirate stopped")] == [inventory]
 
 
+def _invoice_fact(
+    memory: Memory, day: int, description: str, body: str, *sources: NodeId
+) -> NodeId:
+    return memory.remember(
+        Fact(
+            node=NodeId(f"2026-10-{day:02d}-fact"),
+            date=date(2026, 10, day),
+            description=description,
+            subjects=("billing",),
+            body=body,
+            thread=None,
+            sources=sources,
+        )
+    )
+
+
+def test_recall_finds_a_fact_by_a_word_only_its_body_holds(tmp_path: Path) -> None:
+    graph = GraphStore(tmp_path)
+    fact = _invoice_fact(graph, 1, "How the user wants invoices", "As PDF, never Word.")
+
+    assert [hit.node for hit in graph.recall("word")] == [fact]
+
+
+def test_recall_finds_a_fact_by_the_start_of_a_word(tmp_path: Path) -> None:
+    graph = GraphStore(tmp_path)
+    fact = _invoice_fact(graph, 1, "Invoices go out as PDF", "Never as Word.")
+
+    assert [hit.node for hit in graph.recall("invoic")] == [fact]
+
+
+def test_recall_finds_a_fact_by_a_subject_only_a_source_episode_holds(tmp_path: Path) -> None:
+    graph = GraphStore(tmp_path)
+    episode = graph.remember(
+        Episode(
+            node=NodeId("2026-10-01-sent-the-october-invoice"),
+            date=date(2026, 10, 1),
+            description="Sent the October invoice",
+            subjects=("Acme",),
+            body="Sent it as a PDF.",
+            recaps=RecappedTurn(_THREAD_ID, _TURN_ID),
+            tools=(),
+        )
+    )
+    fact = _invoice_fact(graph, 2, "Invoices go out as PDF", "Never as Word.", episode)
+
+    assert [hit.node for hit in graph.recall("acme")] == [fact]
+
+    graph.forget(episode, _FORGOTTEN_ON)
+
+    assert graph.recall("acme") == ()
+
+
+def test_recall_ranks_the_fact_bm25_scores_higher_first(tmp_path: Path) -> None:
+    graph = GraphStore(tmp_path)
+    relevant = _invoice_fact(graph, 1, "Invoices go out as PDF", "Send each invoice as a PDF.")
+    passing = _invoice_fact(
+        graph,
+        2,
+        "The weekly status note",
+        "List the open work, the blockers and the plan for the week. Mention an invoice only "
+        "when the client asks for a PDF copy of it.",
+    )
+
+    assert [hit.node for hit in graph.recall("invoice pdf")] == [relevant, passing]
+
+
+def test_recall_drops_a_fact_forgotten_or_superseded_after_an_earlier_search(
+    tmp_path: Path,
+) -> None:
+    graph = GraphStore(tmp_path)
+    older = _deploy_fact(graph, 1)
+    forgotten = _deploy_fact(graph, 2)
+    assert {hit.node for hit in graph.recall("deploys")} == {older, forgotten}
+
+    newer = _deploy_fact(graph, 3, older)
+    graph.forget(forgotten, _FORGOTTEN_ON)
+
+    assert [hit.node for hit in graph.recall("deploys")] == [newer]
+
+
+def test_recall_follows_node_files_edited_added_and_removed_on_disk(tmp_path: Path) -> None:
+    staging = NodeId("2026-08-25-deploys-use-a-tag")
+    _write_node(
+        tmp_path,
+        node_id=staging,
+        node_date="2026-08-25",
+        description="Deploys use the staging tag",
+        subjects="kinby, deployment",
+        body="Tag the image before a deploy.",
+    )
+    graph = GraphStore(tmp_path)
+    assert [hit.node for hit in graph.recall("staging")] == [staging]
+
+    _write_node(
+        tmp_path,
+        node_id=staging,
+        node_date="2026-08-25",
+        description="Deploys use the production tag",
+        subjects="kinby, deployment",
+        body="Tag the image before a deploy.",
+    )
+    assert graph.recall("staging") == ()
+    assert [hit.node for hit in graph.recall("production")] == [staging]
+
+    rebuilt = NodeId("2026-08-26-staging-is-rebuilt-nightly")
+    _write_node(
+        tmp_path,
+        node_id=rebuilt,
+        node_date="2026-08-26",
+        description="Staging is rebuilt nightly",
+        subjects="kinby",
+        body="Expect it down at midnight.",
+    )
+    assert [hit.node for hit in graph.recall("staging")] == [rebuilt]
+
+    (tmp_path / "memory" / "graph" / f"{rebuilt}.md").unlink()
+    assert graph.recall("staging") == ()
+
+
+def test_recall_rebuilds_a_deleted_or_unreadable_search_index(tmp_path: Path) -> None:
+    graph = GraphStore(tmp_path)
+    lessons = _install_lessons(graph)
+    expected = graph.recall("install")
+    state = tmp_path / ".state"
+
+    for path in state.iterdir():
+        path.unlink()
+    rebuilt = graph.recall("install")
+    for path in state.iterdir():
+        path.write_bytes(b"not a search index")
+    rebuilt_again = graph.recall("install")
+
+    assert len(expected) == len(lessons)
+    assert rebuilt == expected
+    assert rebuilt_again == expected
+
+
 def test_recall_returns_episodes_when_no_fact_matches(tmp_path: Path) -> None:
     _write_node(
         tmp_path,
@@ -392,15 +529,15 @@ def test_recall_returns_facts_and_episodes_within_a_date_bound(tmp_path: Path) -
     memories = _graph_store(tmp_path).recall("deployment", after=date(2026, 8, 25))
     before_the_rollback = _graph_store(tmp_path).recall("deployment", before=date(2026, 8, 30))
 
-    assert [memory.node for memory in memories] == [
+    assert {memory.node for memory in memories} == {
         NodeId("2026-08-31-rolled-back-the-deployment"),
         NodeId("2026-08-26-checked-the-deployment"),
         NodeId("2026-08-25-deploys-use-the-staging-tag"),
-    ]
-    assert [memory.node for memory in before_the_rollback] == [
+    }
+    assert {memory.node for memory in before_the_rollback} == {
         NodeId("2026-08-26-checked-the-deployment"),
         NodeId("2026-08-25-deploys-use-the-staging-tag"),
-    ]
+    }
 
 
 def test_recall_caps_matching_episodes_at_twenty(tmp_path: Path) -> None:
