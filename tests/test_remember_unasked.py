@@ -376,6 +376,7 @@ def test_remember_replacing_a_fact_supersedes_it_leaves_its_file_and_returns_its
     assert old_file.read_text(encoding="utf-8") == before
     assert result == {
         "node": new.node,
+        "standing": False,
         "replaced": {"node": old.node, "description": old.description, "body": old.body},
     }
 
@@ -384,10 +385,11 @@ def test_remember_replacing_a_hand_marked_fact_keeps_the_hand_mark(tmp_path: Pat
     instance = instance_at(tmp_path)
     old = _replaceable(instance, by_hand=True)
 
-    asyncio.run(_remember(instance, replaces=old.node))
+    result = json.loads(asyncio.run(_remember(instance, replaces=old.node)))
 
     [new] = remembered(instance)
     assert (new.standing, new.marked_by_hand) == (True, True)
+    assert result["standing"] is True
 
 
 def test_remember_replacing_no_live_fact_is_the_tools_error(tmp_path: Path) -> None:

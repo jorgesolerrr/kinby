@@ -68,21 +68,19 @@ def memory_tools(
             raise ValueError(f'Memory node "{replaces}" is an episode, not a fact.')
         by_hand = replaced is not None and replaced.marked_by_hand
         learned_on = today()
-        node = memory.remember(
-            Fact(
-                node=new_node_id(learned_on, description),
-                date=learned_on,
-                thread=context.thread_id,
-                description=description,
-                subjects=subjects,
-                body=body,
-                supersedes=() if replaced is None else (replaced.node,),
-                standing=replaced.standing if by_hand else standing,
-                quote=quote,
-                marked_by_hand=by_hand,
-            )
+        fact = Fact(
+            node=new_node_id(learned_on, description),
+            date=learned_on,
+            thread=context.thread_id,
+            description=description,
+            subjects=subjects,
+            body=body,
+            supersedes=() if replaced is None else (replaced.node,),
+            standing=replaced.standing if by_hand else standing,
+            quote=quote,
+            marked_by_hand=by_hand,
         )
-        written: dict[str, object] = {"node": node}
+        written: dict[str, object] = {"node": memory.remember(fact), "standing": fact.standing}
         if replaced is not None:
             written["replaced"] = {
                 "node": replaced.node,

@@ -39,8 +39,13 @@ const result = (output: string, error = false): Payload => ({
   duration_ms: 4,
 })
 
-const written = (replaced?: { node: string; description: string; body: string }) =>
-  JSON.stringify({ node: NODE, ...(replaced !== undefined && { replaced }) })
+const written = ({
+  standing = false,
+  replaced,
+}: {
+  standing?: boolean
+  replaced?: { node: string; description: string; body: string }
+} = {}) => JSON.stringify({ node: NODE, standing, ...(replaced !== undefined && { replaced }) })
 
 /** Open a thread whose one turn records `payloads`, on a client that answers from `answers`. */
 async function openTurn(payloads: Payload[], answers: Answers = {}) {
@@ -82,14 +87,17 @@ describe("a thread's panel", () => {
       expect(screen.queryByRole("button", { name: /^Used remember/ })).toBeNull()
     })
 
-    it("marks a standing fact", async () => {
+    it.each([
+      ["the fact it wrote is standing", false, true, true],
+      ["it asked for standing but the fact it wrote is not", true, false, false],
+    ])("shows the standing mark when %s", async (_, asked, wrote, marked) => {
       await openTurn([
-        call({ ...ARGUMENTS, standing: true, quote: "Invoices as PDF, never Word." }),
+        call({ ...ARGUMENTS, standing: asked, quote: "Invoices as PDF, never Word." }),
         gated("allow"),
-        result(written()),
+        result(written({ standing: wrote })),
       ])
 
-      expect(row()?.textContent).toContain("Standing")
+      expect(row()?.textContent?.includes("Standing")).toBe(marked)
     })
 
     it("shows the text of the fact it replaced next to the new one", async () => {
@@ -98,15 +106,46 @@ describe("a thread's panel", () => {
         gated("allow"),
         result(
           written({
-            node: "2026-11-01-01-prefers-word",
-            description: "Prefers Word",
-            body: "Invoices as Word files.",
+            replaced: {
+              node: "2026-11-01-01-prefers-word",
+              description: "Prefers Word",
+              body: "Invoices as Word files.",
+            },
           }),
         ),
       ])
 
       const replaced = screen.getByText("Invoices as Word files.")
       expect(replaced.tagName).toBe("DEL")
+      expect(row()?.textContent).toContain("Invoices as PDF, never Word.")
+    })
+
+    it("forgets the fact its result names, whatever else the result holds", async () => {
+      const { sent } = await openTurn(
+        [call(), gated("allow"), result(JSON.stringify({ node: NODE, replaced: null }))],
+        { "memory.forget": () => ({}) },
+      )
+
+      expect(screen.queryByRole("deletion")).toBeNull()
+      await userEvent.click(screen.getByRole("button", { name: /^Forget/ }))
+
+      expect(sent()).toEqual([{ method: "memory.forget", params: { node: NODE } }])
+    })
+
+    it("shows a remember made by a script as its own row too", async () => {
+      await openTurn([
+        { type: "tool.call", call_id: "s1", name: "run_code", arguments: { code: "remember()" } },
+        {
+          type: "tool.call",
+          call_id: "c1",
+          name: "remember",
+          arguments: ARGUMENTS,
+          script_call_id: "s1",
+        },
+        gated("allow"),
+        result(written()),
+      ])
+
       expect(row()?.textContent).toContain("Invoices as PDF, never Word.")
     })
 

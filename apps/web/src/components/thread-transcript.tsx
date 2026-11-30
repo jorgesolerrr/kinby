@@ -275,6 +275,12 @@ function grouped(steps: TurnBlock["steps"]): Run[] {
         runs.push({ kind: "remembered", key: `remembered-${step.callId}`, fact })
       else if (last?.kind === "tools") last.steps.push(step)
       else runs.push({ kind: "tools", key: step.callId, steps: [step] })
+      // A script's calls stay in its trace, and what it remembered shows under its run.
+      for (const call of step.calls ?? []) {
+        const remembered = rememberedFact(call)
+        if (remembered !== undefined)
+          runs.push({ kind: "remembered", key: `remembered-${call.callId}`, fact: remembered })
+      }
     }
   })
   return runs
