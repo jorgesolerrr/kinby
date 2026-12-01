@@ -677,6 +677,112 @@ describe("the memory page", () => {
     expect(listCalls(caller)).toHaveLength(2)
   })
 
+  describe("standing facts", () => {
+    const pdf = summary({
+      node: "2026-09-04-invoices-as-pdf",
+      description: "Invoices as PDF",
+      date: "2026-09-04",
+      subjects: ["invoices"],
+      standing: true,
+      quote: "I prefer invoices as PDF, never Word",
+    })
+
+    /** A page listing `pdf` as `fields` say, then as `memory.standing.set` leaves it. */
+    function openStandingPage(fields: Partial<NodeSummary> = {}) {
+      let shown: NodeSummary = { ...pdf, ...fields }
+      return openPage({
+        "memory.list": () => listing([shown, markdown]),
+        "memory.open": ({ node }) =>
+          node === pdf.node ? opened(shown) : (OPENED[node] as MemoryOpenResult),
+        "memory.standing.set": ({ node, standing }) => {
+          shown = { ...shown, standing, marked_by_hand: true, left_out: false }
+          return { node }
+        },
+      })
+    }
+
+    const title = async (description: string) =>
+      within((await row(description)).querySelector("[data-slot=item-title]") as HTMLElement)
+
+    it("marks a standing fact on its row and shows the user's words unfolded", async () => {
+      const { user } = openStandingPage()
+
+      expect((await title("Invoices as PDF")).getByText("Standing")).toBeDefined()
+      expect((await title("Picked markdown")).queryByText("Standing")).toBeNull()
+      const pdfRow = await unfold(user, "Invoices as PDF")
+      expect((await pdfRow.findByRole("blockquote")).textContent).toContain(
+        "I prefer invoices as PDF, never Word",
+      )
+      expect(pdfRow.getByRole("switch", { name: "Standing fact", checked: true })).toBeDefined()
+    })
+
+    it("says the user set a mark by hand", async () => {
+      const { user } = openStandingPage({ marked_by_hand: true })
+
+      expect((await row("Invoices as PDF")).textContent).toContain("marked by you")
+      expect((await row("Picked markdown")).textContent).not.toContain("marked by you")
+      const pdfRow = await unfold(user, "Invoices as PDF")
+      expect(await pdfRow.findByText(/You set this mark/)).toBeDefined()
+    })
+
+    it("flags a standing fact the budget left out of the context", async () => {
+      const { user } = openStandingPage({ left_out: true })
+
+      expect((await title("Invoices as PDF")).getByText("Left out")).toBeDefined()
+      const pdfRow = await unfold(user, "Invoices as PDF")
+      expect(await pdfRow.findByText(/didn't fit/)).toBeDefined()
+    })
+
+    it("marks a fact standing by hand, then reads the list again", async () => {
+      const { caller, user } = openStandingPage({ standing: false, quote: null })
+      const pdfRow = await unfold(user, "Invoices as PDF")
+
+      await user.click(await pdfRow.findByRole("switch", { name: "Standing fact" }))
+
+      expect(called(caller, "memory.standing.set")).toEqual([{ node: pdf.node, standing: true }])
+      expect(await (await title("Invoices as PDF")).findByText("Standing")).toBeDefined()
+      expect((await row("Invoices as PDF")).textContent).toContain("marked by you")
+      expect(listCalls(caller)).toHaveLength(2)
+    })
+
+    it("clears the mark, and the fact stays listed as an ordinary fact", async () => {
+      const { caller, user } = openStandingPage({ left_out: true })
+      const pdfRow = await unfold(user, "Invoices as PDF")
+
+      await user.click(await pdfRow.findByRole("switch", { name: "Standing fact" }))
+
+      expect(called(caller, "memory.standing.set")).toEqual([{ node: pdf.node, standing: false }])
+      expect(
+        await pdfRow.findByRole("switch", { name: "Standing fact", checked: false }),
+      ).toBeDefined()
+      const pdfTitle = await title("Invoices as PDF")
+      expect(pdfTitle.queryByText("Standing")).toBeNull()
+      expect(pdfTitle.queryByText("Left out")).toBeNull()
+    })
+
+    it("says the fact is gone when the mark finds it forgotten", async () => {
+      const { user } = openPage({
+        "memory.standing.set": () => {
+          throw refused("NOT_FOUND")
+        },
+      })
+      const markdownRow = await unfold(user, "Picked markdown")
+
+      await user.click(await markdownRow.findByRole("switch", { name: "Standing fact" }))
+
+      expect(await screen.findByText("That node is gone")).toBeDefined()
+    })
+
+    it("offers no mark on an episode", async () => {
+      const { user } = openPage()
+
+      const deployRow = await unfold(user, "Fixed the deploy")
+
+      expect(await deployRow.findByRole("button", { name: "Forget" })).toBeDefined()
+      expect(deployRow.queryByRole("switch")).toBeNull()
+    })
+  })
+
   it("shows each field's error beside the field the instance refused", async () => {
     const { user } = openWritablePage({
       "memory.add": () => {
