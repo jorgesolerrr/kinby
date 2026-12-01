@@ -6,6 +6,7 @@ import { defaultRehypePlugins, type ExtraProps, Streamdown, type StreamdownProps
 import { ReferencedText } from "@/components/referenced-text"
 import { RaisedNotification, ViewLine } from "@/components/thread-cards"
 import { TurnEnd } from "@/components/thread-end"
+import { RememberedLine } from "@/components/thread-remembered"
 import { ToolRun } from "@/components/thread-tool-run"
 import { SentUploads } from "@/components/upload-chips"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -28,6 +29,8 @@ import { navigate, useSelectedTurnId } from "@/lib/selection"
 import {
   localDay,
   type NotificationStep,
+  type RememberedFact,
+  rememberedFact,
   type ToolStep,
   type TurnBlock,
   type ViewStep,
@@ -207,6 +210,8 @@ function Turn({
           <ViewLine key={run.key} step={run.step} instanceId={instanceId} />
         ) : run.kind === "compaction" ? (
           <CompactionMark key={run.key} automatic />
+        ) : run.kind === "remembered" ? (
+          <RememberedLine key={run.key} fact={run.fact} client={client} />
         ) : (
           <Fragment key={run.key}>
             <ToolRun steps={run.steps} approval={turn.approval} end={turn.end} />
@@ -247,9 +252,13 @@ type Run =
   | { kind: "notification"; key: string; step: NotificationStep }
   | { kind: "view"; key: string; step: ViewStep }
   | { kind: "compaction"; key: string }
+  | { kind: "remembered"; key: string; fact: RememberedFact }
   | { kind: "tools"; key: string; steps: ToolStep[] }
 
-/** A turn's steps with each stretch of consecutive tool calls gathered into one run. */
+/**
+ * A turn's steps with each stretch of consecutive tool calls gathered into one run. A `remember`
+ * call that ran is a run of its own, so it shows apart from the calls around it.
+ */
 function grouped(steps: TurnBlock["steps"]): Run[] {
   const runs: Run[] = []
   steps.forEach((step, index) => {
@@ -260,8 +269,19 @@ function grouped(steps: TurnBlock["steps"]): Run[] {
     else if (step.kind === "view") runs.push({ kind: "view", key: `view-${index}`, step })
     else if (step.kind === "compaction")
       runs.push({ kind: "compaction", key: `compaction-${index}` })
-    else if (last?.kind === "tools") last.steps.push(step)
-    else runs.push({ kind: "tools", key: step.callId, steps: [step] })
+    else {
+      const fact = rememberedFact(step)
+      if (fact !== undefined)
+        runs.push({ kind: "remembered", key: `remembered-${step.callId}`, fact })
+      else if (last?.kind === "tools") last.steps.push(step)
+      else runs.push({ kind: "tools", key: step.callId, steps: [step] })
+      // A script's calls stay in its trace, and what it remembered shows under its run.
+      for (const call of step.calls ?? []) {
+        const remembered = rememberedFact(call)
+        if (remembered !== undefined)
+          runs.push({ kind: "remembered", key: `remembered-${call.callId}`, fact: remembered })
+      }
+    }
   })
   return runs
 }

@@ -339,7 +339,7 @@ def test_forget_on_a_users_turn_follows_the_mode(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def _replaceable(instance: Instance, *, by_hand: bool) -> Fact:
+def _replaceable(instance: Instance, *, by_hand: bool, mark: bool = True) -> Fact:
     old = Fact(
         node=NodeId("2026-11-01-invoices-as-word"),
         date=date(2026, 11, 1),
@@ -347,7 +347,7 @@ def _replaceable(instance: Instance, *, by_hand: bool) -> Fact:
         subjects=("invoices",),
         body="The user wants invoices as Word.",
         thread=None,
-        standing=by_hand,
+        standing=by_hand and mark,
         marked_by_hand=by_hand,
     )
     GraphStore(instance.path, instance.manifest.state_dir).remember(old)
@@ -383,18 +383,25 @@ def test_remember_replacing_a_fact_supersedes_it_leaves_its_file_and_returns_its
     assert old_file.read_text(encoding="utf-8") == before
     assert result == {
         "node": new.node,
+        "standing": False,
         "replaced": {"node": old.node, "description": old.description, "body": old.body},
     }
 
 
-def test_remember_replacing_a_hand_marked_fact_keeps_the_hand_mark(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mark", [True, False])
+def test_remember_replacing_a_hand_marked_fact_keeps_the_hand_mark(
+    tmp_path: Path, mark: bool
+) -> None:
     instance = instance_at(tmp_path)
-    old = _replaceable(instance, by_hand=True)
+    old = _replaceable(instance, by_hand=True, mark=mark)
 
-    asyncio.run(_remember(instance, replaces=old.node, standing=True, quote=PREFERENCE))
+    result = json.loads(
+        asyncio.run(_remember(instance, replaces=old.node, standing=True, quote=PREFERENCE))
+    )
 
     [new] = remembered(instance)
-    assert (new.standing, new.marked_by_hand, new.quote) == (True, True, PREFERENCE)
+    assert (new.standing, new.marked_by_hand, new.quote) == (mark, True, PREFERENCE)
+    assert result["standing"] is mark
 
 
 def test_replacing_a_hand_marked_standing_fact_without_standing_is_the_tools_error(

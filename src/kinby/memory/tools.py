@@ -73,22 +73,20 @@ def memory_tools(
                 f'"{replaced.node}" is standing. To replace it, set standing and quote the user.'
             )
         learned_on = today()
-        node = memory.remember(
-            Fact(
-                node=new_node_id(learned_on, description),
-                date=learned_on,
-                thread=context.thread_id,
-                description=description,
-                subjects=subjects,
-                body=body,
-                supersedes=() if replaced is None else (replaced.node,),
-                standing=replaced.standing if by_hand else standing,
-                # Nothing checked the quote of a call that was not standing.
-                quote=quote if standing else None,
-                marked_by_hand=by_hand,
-            )
+        fact = Fact(
+            node=new_node_id(learned_on, description),
+            date=learned_on,
+            thread=context.thread_id,
+            description=description,
+            subjects=subjects,
+            body=body,
+            supersedes=() if replaced is None else (replaced.node,),
+            standing=replaced.standing if by_hand else standing,
+            # Nothing checked the quote of a call that was not standing.
+            quote=quote if standing else None,
+            marked_by_hand=by_hand,
         )
-        written: dict[str, object] = {"node": node}
+        written: dict[str, object] = {"node": memory.remember(fact), "standing": fact.standing}
         if replaced is not None:
             written["replaced"] = {
                 "node": replaced.node,

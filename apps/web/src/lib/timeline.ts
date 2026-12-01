@@ -461,3 +461,48 @@ export function ruleInWords(rule: string, name: string): string | undefined {
       return undefined
   }
 }
+
+/** A fact a `remember` call wrote, read from the call's arguments and its result. */
+export interface RememberedFact {
+  node: string
+  text: string
+  standing: boolean
+  /** The text of the fact it replaced. */
+  replaced?: string
+}
+
+/** The fact a `remember` call wrote, once it ran and returned without an error. */
+export function rememberedFact({
+  name,
+  arguments: args,
+  result,
+}: ToolStep): RememberedFact | undefined {
+  if (name !== "remember" || result === undefined || result.error) return undefined
+  return { text: typeof args.body === "string" ? args.body : "", ...written(result.output) }
+}
+
+/**
+ * The fact a result names: its id, whether it is standing, and the text of the fact it replaced.
+ * An older instance's result is the id alone.
+ */
+function written(output: string): Omit<RememberedFact, "text"> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(output)
+  } catch {
+    return { node: output.trim(), standing: false }
+  }
+  if (!isRecord(parsed) || typeof parsed.node !== "string") {
+    return { node: output.trim(), standing: false }
+  }
+  const replaced = isRecord(parsed.replaced) ? parsed.replaced.body : undefined
+  return {
+    node: parsed.node,
+    standing: parsed.standing === true,
+    ...(typeof replaced === "string" && { replaced }),
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
