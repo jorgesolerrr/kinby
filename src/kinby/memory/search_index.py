@@ -12,9 +12,10 @@ from pathlib import Path
 from kinby.contracts import NodeId
 from kinby.memory.facade import Fact, MemoryHit, MemoryNode
 
-# A row of node_text has the rowid of its node's row in nodes. A fact's episodes column holds the
-# description and subjects of its live source episodes, since a fact takes their place in recall
-# (ADR 0100).
+# A row of node_text has the rowid of its node's row in nodes, and holds its text casefolded, as the
+# query is, since unicode61 only lowercases: "Straße" folds to "strasse" on both sides. A fact's
+# episodes column holds the description and subjects of its live source episodes, since a fact
+# takes their place in recall (ADR 0100).
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS nodes (
     id INTEGER PRIMARY KEY,
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     size INTEGER NOT NULL,
     fact INTEGER NOT NULL,
     date TEXT NOT NULL,
+    description TEXT NOT NULL,
     workbench TEXT,
     forgotten INTEGER NOT NULL
 );
@@ -32,7 +34,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS node_text USING fts5(description, subjects, b
 """
 
 _LIVE_NODES = """
-SELECT nodes.node, nodes.date, node_text.description, nodes.fact
+SELECT nodes.node, nodes.date, nodes.description, nodes.fact
 FROM node_text JOIN nodes ON nodes.id = node_text.rowid
 WHERE NOT nodes.forgotten
 AND nodes.node NOT IN (SELECT node FROM supersedes)
@@ -92,18 +94,22 @@ class SearchIndex:
         """Each live node within inclusive date bounds holding any word of *query* or a word it
         begins, the best BM25 match first, then the newest. A query with no words matches every
         node. With *workbench*, only the nodes marked with it and the unmarked match."""
+        terms = _terms(query)
+        if query.split() and not terms:
+            return []
         try:
-            return self._search(query, after=after, before=before, workbench=workbench)
-        except sqlite3.DatabaseError as exc:
-            if _busy(exc):
+            return self._search(terms, after=after, before=before, workbench=workbench)
+        except (sqlite3.DatabaseError, UnicodeDecodeError) as exc:
+            if _in_use(exc):
                 raise
-            self._path.unlink(missing_ok=True)
-            Path(f"{self._path}-journal").unlink(missing_ok=True)
-            return self._search(query, after=after, before=before, workbench=workbench)
+        # No term makes SQLite raise, so what failed is the index file.
+        self._path.unlink(missing_ok=True)
+        Path(f"{self._path}-journal").unlink(missing_ok=True)
+        return self._search(terms, after=after, before=before, workbench=workbench)
 
     def _search(
         self,
-        query: str,
+        terms: list[str],
         *,
         after: date | None,
         before: date | None,
@@ -115,7 +121,6 @@ class SearchIndex:
             db.execute("BEGIN IMMEDIATE")
             self._reindex(db)
             db.execute("COMMIT")
-            terms = sorted({term.casefold() for term in query.split()})
             rows = db.execute(
                 f"{_LIVE_NODES} AND node_text MATCH :match "
                 "ORDER BY bm25(node_text), nodes.date DESC, nodes.node DESC"
@@ -129,7 +134,7 @@ class SearchIndex:
                 },
             )
             return [
-                Match(MemoryHit(NodeId(node), date.fromisoformat(day), description), bool(fact))
+                Match(MemoryHit(NodeId(node), _date(day), description), bool(fact))
                 for node, day, description, fact in rows
             ]
 
@@ -170,14 +175,27 @@ def _add(db: sqlite3.Connection, file: NodeFile, stamp: _Stamp) -> None:
     memory = file.memory
     fact = isinstance(memory, Fact)
     row = db.execute(
-        "INSERT INTO nodes (node, modified, size, fact, date, workbench, forgotten) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (memory.node, *stamp, fact, memory.date.isoformat(), memory.workbench, file.forgotten),
+        "INSERT INTO nodes (node, modified, size, fact, date, description, workbench, forgotten) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            memory.node,
+            *stamp,
+            fact,
+            memory.date.isoformat(),
+            memory.description,
+            memory.workbench,
+            file.forgotten,
+        ),
     ).lastrowid
     db.execute(
         "INSERT INTO node_text (rowid, description, subjects, body, episodes) "
         "VALUES (?, ?, ?, ?, '')",
-        (row, memory.description, " ".join(memory.subjects), memory.body),
+        (
+            row,
+            memory.description.casefold(),
+            " ".join(memory.subjects).casefold(),
+            memory.body.casefold(),
+        ),
     )
     if isinstance(memory, Fact):
         db.executemany(
@@ -189,13 +207,32 @@ def _add(db: sqlite3.Connection, file: NodeFile, stamp: _Stamp) -> None:
         )
 
 
+def _terms(query: str) -> list[str]:
+    """The distinct words of *query*, casefolded, without what FTS5 and UTF-8 cannot hold: a NUL
+    and a lone surrogate."""
+    words = (
+        word.casefold().replace("\0", "").encode(errors="ignore").decode() for word in query.split()
+    )
+    return sorted(set(words) - {""})
+
+
 def _prefix(term: str) -> str:
-    """An FTS5 query for the words *term* begins, its quotes escaped so it is never syntax."""
+    """An FTS5 query for the words *term*, one of `_terms`, begins, its quotes escaped so it is
+    never syntax."""
     escaped = term.replace('"', '""')
     return f'"{escaped}"*'
 
 
-def _busy(error: sqlite3.DatabaseError) -> bool:
-    """Whether *error* means another connection holds the index, which a rebuild would not fix."""
+def _date(day: str) -> date:
+    """The date a row holds. One that is no date is the index's error, as a damaged page is."""
+    try:
+        return date.fromisoformat(day)
+    except (TypeError, ValueError) as exc:
+        raise sqlite3.DataError(f"The memory search index holds the date {day!r}.") from exc
+
+
+def _in_use(error: sqlite3.DatabaseError | UnicodeDecodeError) -> bool:
+    """Whether *error* means another connection holds the index, which says nothing about the
+    file."""
     code = getattr(error, "sqlite_errorcode", 0) & 0xFF
     return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)

@@ -79,6 +79,7 @@ class _TurnEpisodeFrontmatter(_NodeFrontmatter):
     turn: UUID
     tools: tuple[str, ...]
     workbench: str | None = None
+    statements: tuple[str, ...] = ()
     tombstone: bool = False
     forgotten: date | None = None
 
@@ -89,6 +90,7 @@ class _RunEpisodeFrontmatter(_NodeFrontmatter):
     generation: int
     tools: tuple[str, ...]
     workbench: str | None = None
+    statements: tuple[str, ...] = ()
     tombstone: bool = False
     forgotten: date | None = None
 
@@ -110,6 +112,17 @@ def _superseded(nodes: Iterable[MemoryNode]) -> frozenset[NodeId]:
     return frozenset(
         node for memory in nodes if isinstance(memory, Fact) for node in memory.supersedes
     )
+
+
+def _live(nodes: Iterable[tuple[MemoryNode, _Frontmatter]]) -> list[MemoryNode]:
+    """Those of *nodes* neither forgotten nor superseded."""
+    read = list(nodes)
+    superseded = _superseded(memory for memory, _ in read)
+    return [
+        memory
+        for memory, frontmatter in read
+        if not frontmatter.tombstone and memory.node not in superseded
+    ]
 
 
 def _searchable(memory: MemoryNode) -> str:
@@ -179,13 +192,7 @@ class GraphStore:
         A fact also holds its source episodes' terms, since it takes their place in recall
         (ADR 0100).
         """
-        nodes = list(self._read_all())
-        superseded = _superseded(memory for memory, _ in nodes)
-        live = [
-            memory
-            for memory, frontmatter in nodes
-            if not frontmatter.tombstone and memory.node not in superseded
-        ]
+        live = _live(self._read_all())
         text = {memory.node: _searchable(memory) for memory in live}
         scored: list[tuple[MemoryNode, int]] = []
         for memory in live:
@@ -218,11 +225,26 @@ class GraphStore:
             if isinstance(memory, Fact)
         ]
 
-    def _read_all(self) -> Iterator[tuple[MemoryNode, _Frontmatter]]:
-        """Each readable node with its frontmatter, skipping invalid files."""
+    def live_standing_facts(self) -> list[Fact]:
+        """Every live standing fact, newest first."""
+        live = _live(self._read_all(naming=("standing", "supersedes")))
+        standing = [memory for memory in live if isinstance(memory, Fact) and memory.standing]
+        return sorted(standing, key=lambda fact: (fact.date, fact.node), reverse=True)
+
+    def _read_all(self, naming: tuple[str, ...] = ()) -> Iterator[tuple[MemoryNode, _Frontmatter]]:
+        """Each readable node with its frontmatter, skipping invalid files.
+
+        With *naming*, only the files whose text holds one of these frontmatter keys are parsed,
+        since parsing is nearly all of what a read costs.
+        """
         if not self._path.is_dir():
             return
+        keys = [key.encode() for key in naming]
         for path in self._path.glob("*.md"):
+            if keys:
+                content = path.read_bytes()
+                if not any(key in content for key in keys):
+                    continue
             if (parsed := _parsed(path)) is not None:
                 yield parsed
 
@@ -233,7 +255,7 @@ class GraphStore:
         memory = _read_node(path)
         if memory is None:
             raise NodeNotFound(f'Graph node "{node}" was forgotten.')
-        if node in _superseded(memory for memory, _ in self._read_all()):
+        if node in _superseded(memory for memory, _ in self._read_all(naming=("supersedes",))):
             raise NodeNotFound(f'Graph node "{node}" was superseded.')
         return memory
 
@@ -313,6 +335,11 @@ def _render_node(memory: MemoryNode) -> str:
     tools = (
         f"tools: {render_frontmatter_value(memory.tools)}\n" if isinstance(memory, Episode) else ""
     )
+    statements = (
+        f"statements: {render_frontmatter_value(memory.statements)}\n"
+        if isinstance(memory, Episode) and memory.statements
+        else ""
+    )
     source = "source: user\n" if isinstance(memory, Fact) and memory.added_by_user else ""
     sources = (
         f"sources: {render_frontmatter_value(memory.sources)}\n"
@@ -339,6 +366,7 @@ def _render_node(memory: MemoryNode) -> str:
         f"description: {description}\n"
         f"subjects: {subjects}\n"
         f"{tools}"
+        f"{statements}"
         f"{source}"
         f"{sources}"
         f"{supersedes}"
@@ -430,5 +458,6 @@ def _parse_node(path: Path) -> tuple[MemoryNode, _Frontmatter]:
         recaps=recaps,
         tools=frontmatter.tools,
         workbench=frontmatter.workbench,
+        statements=frontmatter.statements,
     )
     return episode, frontmatter

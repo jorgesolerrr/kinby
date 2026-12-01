@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+import pytest
 from langchain_core.messages import SystemMessage
 
 from kinby.contracts import NodeId, Scope, StatsGetResult
@@ -197,6 +198,33 @@ def test_a_forgotten_or_superseded_standing_fact_is_not_in_the_section(tmp_path:
         assert "I drink tea." in prompt
         assert "I live in Madrid." not in prompt
         assert "I drink coffee." not in prompt
+
+    asyncio.run(scenario())
+
+
+def test_turn_starts_opens_and_lists_parse_no_other_file_for_the_standing_facts(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def scenario() -> None:
+        kinby = _Instance(tmp_path)
+        ordinary = await kinby.add("Reports", "They cover the invoices.")
+        kinby.graph.remember(
+            _standing(date(2026, 9, 2), "Invoices as PDF", "Send invoices as PDF, never Word.")
+        )
+        # Each parse of an invalid file logs that it was skipped.
+        invalid = kinby.instance.path / "memory" / "graph" / "2026-09-01-invalid.md"
+        invalid.write_text("Not a node.", encoding="utf-8")
+
+        prompt = LangGraphRunner(kinby.instance).prepare_for_turn().system_prompt
+        opened = await call(kinby.dispatcher, "memory.open", node=ordinary)
+
+        assert "never Word." in prompt
+        assert opened.standing is False
+        assert "Skipped graph node" not in caplog.text
+
+        await call(kinby.dispatcher, "memory.list")
+
+        assert caplog.text.count("Skipped graph node") == 1
 
     asyncio.run(scenario())
 

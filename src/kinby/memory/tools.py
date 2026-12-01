@@ -67,6 +67,11 @@ def memory_tools(
         if isinstance(replaced, Episode):
             raise ValueError(f'Memory node "{replaces}" is an episode, not a fact.')
         by_hand = replaced is not None and replaced.marked_by_hand
+        # The gate checked the quote only if this call said standing, which the mark would grant.
+        if by_hand and replaced.standing and not standing:
+            raise ValueError(
+                f'"{replaced.node}" is standing. To replace it, set standing and quote the user.'
+            )
         learned_on = today()
         fact = Fact(
             node=new_node_id(learned_on, description),
@@ -77,7 +82,8 @@ def memory_tools(
             body=body,
             supersedes=() if replaced is None else (replaced.node,),
             standing=replaced.standing if by_hand else standing,
-            quote=quote,
+            # Nothing checked the quote of a call that was not standing.
+            quote=quote if standing else None,
             marked_by_hand=by_hand,
         )
         written: dict[str, object] = {"node": memory.remember(fact), "standing": fact.standing}

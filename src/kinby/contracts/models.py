@@ -963,7 +963,8 @@ class ThreadContextGetCommand(ContractModel):
 class ContextCategory(StrEnum):
     """What fills a thread's context size, one row of its breakdown each."""
 
-    #: The preamble, the behavior prompt, the workspace conventions and the environment.
+    #: The preamble, the behavior prompt, the workspace conventions, the standing facts and the
+    #: environment.
     SYSTEM_PROMPT = "system_prompt"
     PROFILE = "profile"
     SKILLS_CATALOGUE = "skills_catalogue"
