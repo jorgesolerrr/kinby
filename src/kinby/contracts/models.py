@@ -375,7 +375,8 @@ class TurnStarted(ContractModel):
     permission_mode: PermissionMode | None = None
     origin: Origin = Field(default_factory=UserOrigin)
     prompt_version: PromptVersion | None = None
-    #: None when the instance has no profile.
+    #: The version of the profile and the standing facts the prompt held. None when it held
+    #: neither.
     profile_version: ProfileVersion | None = None
     snapshot: TreeId | None = None
 
@@ -659,7 +660,8 @@ class MemoryConsolidated(ContractModel):
 
 
 class ProfileCounted(ContractModel):
-    """The provider's tokenizer counted a profile version, once for every turn that ran with it."""
+    """The provider's tokenizer counted a version of the profile and the standing facts, once for
+    every turn that ran with it."""
 
     type: Literal[EventType.PROFILE_COUNTED] = EventType.PROFILE_COUNTED
     version: ProfileVersion
@@ -961,7 +963,8 @@ class ThreadContextGetCommand(ContractModel):
 class ContextCategory(StrEnum):
     """What fills a thread's context size, one row of its breakdown each."""
 
-    #: The preamble, the behavior prompt, the workspace conventions and the environment.
+    #: The preamble, the behavior prompt, the workspace conventions, the standing facts and the
+    #: environment.
     SYSTEM_PROMPT = "system_prompt"
     PROFILE = "profile"
     SKILLS_CATALOGUE = "skills_catalogue"
@@ -3313,6 +3316,14 @@ class NodeSummary(ContractModel):
     description: str
     subjects: list[str]
     source: NodeSource
+    #: A fact every instance turn's context holds as far as the budget lets. False on an episode.
+    standing: bool = False
+    #: The user's own words a fact stands on. Null when the fact has none.
+    quote: str | None = None
+    #: The user set or cleared the standing mark, which the agent and dreaming then leave alone.
+    marked_by_hand: bool = False
+    #: A standing fact the budget leaves out of the turns' context. A search still finds it.
+    left_out: bool = False
 
 
 class MemoryListResult(ContractModel):
@@ -3388,6 +3399,13 @@ class MemoryCorrectCommand(MemoryAddCommand):
 class MemoryWriteResult(ContractModel):
     #: The fact written.
     node: NodeId
+
+
+class MemoryStandingSetCommand(ContractModel):
+    """Mark a fact standing, or clear the mark, by hand."""
+
+    node: NodeId
+    standing: bool
 
 
 class MemoryForgetCommand(ContractModel):

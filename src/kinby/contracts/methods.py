@@ -181,6 +181,7 @@ from kinby.contracts.models import (
     MemoryOpenResult,
     MemorySearchCommand,
     MemorySearchResult,
+    MemoryStandingSetCommand,
     MemoryWriteResult,
     NotificationListCommand,
     NotificationListResult,
@@ -544,6 +545,9 @@ MEMORY_CORRECT = Method(
 )
 MEMORY_FORGET = Method(
     "memory.forget", Scope.INSTANCE_ADMIN, MemoryForgetCommand, MemoryForgetResult
+)
+MEMORY_STANDING_SET = Method(
+    "memory.standing.set", Scope.INSTANCE_ADMIN, MemoryStandingSetCommand, MemoryWriteResult
 )
 PROFILE_GET = Method("profile.get", Scope.INSTANCE_READ, ProfileGetCommand, ProfileResult)
 PROFILE_SET = Method("profile.set", Scope.INSTANCE_ADMIN, ProfileSetCommand, ProfileResult)
@@ -1000,6 +1004,7 @@ METHODS = (
     MEMORY_ADD,
     MEMORY_CORRECT,
     MEMORY_FORGET,
+    MEMORY_STANDING_SET,
     PROFILE_GET,
     PROFILE_SET,
     SKILL_LIST,

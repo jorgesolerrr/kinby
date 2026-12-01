@@ -6,6 +6,7 @@ from kinby.memory.delivery import (
     deliver_memory,
     embedded_pre_search,
     memory_index,
+    standing_facts,
 )
 from kinby.memory.facade import (
     Episode,
@@ -42,4 +43,5 @@ __all__ = [
     "memory_index",
     "memory_tools",
     "open_memory",
+    "standing_facts",
 ]
