@@ -113,7 +113,7 @@ def standing_facts(graph: GraphStore) -> StandingFacts:
     The facts the user marked by hand are taken first, then the newest, up to the first that does
     not fit (ADR 0137).
     """
-    ranked = sorted(graph.standing_facts(), key=lambda fact: not fact.marked_by_hand)
+    ranked = sorted(graph.live_standing_facts(), key=lambda fact: not fact.marked_by_hand)
     kept: list[Fact] = []
     size = len(_STANDING_HEADER.encode())
     for fact in ranked:

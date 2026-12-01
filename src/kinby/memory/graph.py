@@ -112,6 +112,17 @@ def _superseded(nodes: Iterable[MemoryNode]) -> frozenset[NodeId]:
     )
 
 
+def _live(nodes: Iterable[tuple[MemoryNode, _Frontmatter]]) -> list[MemoryNode]:
+    """Those of *nodes* neither forgotten nor superseded."""
+    read = list(nodes)
+    superseded = _superseded(memory for memory, _ in read)
+    return [
+        memory
+        for memory, frontmatter in read
+        if not frontmatter.tombstone and memory.node not in superseded
+    ]
+
+
 def _searchable(memory: MemoryNode) -> str:
     return " ".join((memory.description, *memory.subjects)).casefold()
 
@@ -179,13 +190,7 @@ class GraphStore:
         A fact also holds its source episodes' terms, since it takes their place in recall
         (ADR 0100).
         """
-        nodes = list(self._read_all())
-        superseded = _superseded(memory for memory, _ in nodes)
-        live = [
-            memory
-            for memory, frontmatter in nodes
-            if not frontmatter.tombstone and memory.node not in superseded
-        ]
+        live = _live(self._read_all())
         text = {memory.node: _searchable(memory) for memory in live}
         scored: list[tuple[MemoryNode, int]] = []
         for memory in live:
@@ -218,18 +223,10 @@ class GraphStore:
             if isinstance(memory, Fact)
         ]
 
-    def standing_facts(self) -> list[Fact]:
+    def live_standing_facts(self) -> list[Fact]:
         """Every live standing fact, newest first."""
-        nodes = list(self._read_all(naming=("standing", "supersedes")))
-        superseded = _superseded(memory for memory, _ in nodes)
-        standing = [
-            memory
-            for memory, frontmatter in nodes
-            if isinstance(memory, Fact)
-            and memory.standing
-            and not frontmatter.tombstone
-            and memory.node not in superseded
-        ]
+        live = _live(self._read_all(naming=("standing", "supersedes")))
+        standing = [memory for memory in live if isinstance(memory, Fact) and memory.standing]
         return sorted(standing, key=lambda fact: (fact.date, fact.node), reverse=True)
 
     def _read_all(self, naming: tuple[str, ...] = ()) -> Iterator[tuple[MemoryNode, _Frontmatter]]:

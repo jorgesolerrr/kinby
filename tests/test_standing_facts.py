@@ -2,7 +2,6 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 from langchain_core.messages import SystemMessage
@@ -12,8 +11,7 @@ from kinby.core.dispatcher import ScheduledTurnConfig, TurnConfig, build_dispatc
 from kinby.core.events import EventLog
 from kinby.core.scheduler import SchedulerConfig
 from kinby.core.turn_runner import LangGraphRunner
-from kinby.memory import Episode, Fact, GraphStore, RecappedTurn
-from kinby.memory import graph as graph_module
+from kinby.memory import Fact, GraphStore
 from tests.test_routines import RoutineModel, instance_at
 from tests.test_scheduler import FakeClock, call
 from tests.test_stats import ProfileTokenizer, _record_metrics_turn
@@ -204,46 +202,29 @@ def test_a_forgotten_or_superseded_standing_fact_is_not_in_the_section(tmp_path:
     asyncio.run(scenario())
 
 
-def test_turn_starts_opens_and_lists_parse_no_episode_for_the_standing_facts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_turn_starts_opens_and_lists_parse_no_other_file_for_the_standing_facts(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def scenario() -> None:
         kinby = _Instance(tmp_path)
-        episode = kinby.graph.remember(
-            Episode(
-                node=NodeId("2026-09-01-built-a-report"),
-                date=date(2026, 9, 1),
-                description="Built a report",
-                subjects=(),
-                body="It covers the invoices.",
-                recaps=RecappedTurn(uuid4(), uuid4()),
-                tools=(),
-            )
-        )
+        ordinary = await kinby.add("Reports", "They cover the invoices.")
         kinby.graph.remember(
             _standing(date(2026, 9, 2), "Invoices as PDF", "Send invoices as PDF, never Word.")
         )
-        parsed: list[str] = []
-        parse = graph_module._parse_node
+        # Each parse of an invalid file logs that it was skipped.
+        invalid = kinby.instance.path / "memory" / "graph" / "2026-09-01-invalid.md"
+        invalid.write_text("Not a node.", encoding="utf-8")
 
-        def recorded(path: Path) -> tuple[graph_module.MemoryNode, graph_module._Frontmatter]:
-            parsed.append(path.stem)
-            return parse(path)
+        prompt = LangGraphRunner(kinby.instance).prepare_for_turn().system_prompt
+        opened = await call(kinby.dispatcher, "memory.open", node=ordinary)
 
-        monkeypatch.setattr(graph_module, "_parse_node", recorded)
-
-        runner = LangGraphRunner(kinby.instance)
-        prompt = runner.prepare_for_turn().system_prompt
         assert "never Word." in prompt
-        assert episode not in parsed
-
-        opened = await call(kinby.dispatcher, "memory.open", node=episode)
         assert opened.standing is False
-        assert parsed.count(episode) == 1
+        assert "Skipped graph node" not in caplog.text
 
-        parsed.clear()
         await call(kinby.dispatcher, "memory.list")
-        assert parsed.count(episode) == 1
+
+        assert caplog.text.count("Skipped graph node") == 1
 
     asyncio.run(scenario())
 
