@@ -146,6 +146,10 @@ class Tool:
     #: A reminder write, which runs unasked on a turn the user starts unless a rule names it,
     #: and asks as any write does on another turn (ADR 0136).
     reminder: bool = False
+    #: The remember tool, which runs unasked on a turn the user starts unless a rule names it, a
+    #: standing remember only when its quote is in what the user wrote in the thread, and asks
+    #: as any write does otherwise (ADR 0137).
+    remember: bool = False
     #: An authored tool, a write whatever it declares until the user marks it read-only
     #: (ADR 0109).
     authored: bool = False

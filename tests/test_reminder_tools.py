@@ -33,7 +33,7 @@ from kinby.core.events import EventLog
 from kinby.core.gate import asks_every_call
 from kinby.core.reminders import ReminderStore
 from kinby.core.scheduler import SchedulerConfig
-from kinby.core.turn_runner import LangGraphRunner
+from kinby.core.turn_runner import ChatModel, LangGraphRunner
 from kinby.instance import Instance
 from kinby.instance.permissions import SHIPPED_POLICY
 from kinby.plugins.reminders import reminder_tools
@@ -48,7 +48,7 @@ from tests.test_scheduler import FakeClock, call
 NOW = datetime(2026, 11, 28, 9, tzinfo=UTC)
 
 
-def runtime(instance: Instance, model: ScriptedModel, clock: FakeClock) -> ScheduledDispatcher:
+def runtime(instance: Instance, model: ChatModel, clock: FakeClock) -> ScheduledDispatcher:
     """Model turns of *model* and the scheduler, on one *clock*."""
     log = EventLog(instance.manifest.state_dir, clock=clock)
     runner = LangGraphRunner(instance, event_log=log, model_factory=lambda _: model, clock=clock)

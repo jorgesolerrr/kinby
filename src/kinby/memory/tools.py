@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import date
+
+from pydantic import JsonValue, StrictBool
 
 from kinby.contracts import NodeId
 from kinby.core.clock import utc_today
@@ -53,21 +56,48 @@ def memory_tools(
         description: str,
         subjects: tuple[str, ...],
         body: str,
+        quote: str | None = None,
+        replaces: NodeId | None = None,
+        *,
+        standing: StrictBool = False,
         context: ToolContext,
     ) -> str:
-        """Remember one fact learned in this thread."""
+        """Remember a fact from this thread. A standing one applies to any task; quote the user."""
+        replaced = None if replaces is None else memory.open(replaces)
+        if isinstance(replaced, Episode):
+            raise ValueError(f'Memory node "{replaces}" is an episode, not a fact.')
+        by_hand = replaced is not None and replaced.marked_by_hand
+        # The gate checked the quote only if this call said standing, which the mark would grant.
+        if by_hand and replaced.standing and not standing:
+            raise ValueError(
+                f'"{replaced.node}" is standing. To replace it, set standing and quote the user.'
+            )
         learned_on = today()
-        node = new_node_id(learned_on, description)
-        return memory.remember(
+        node = memory.remember(
             Fact(
-                node=node,
+                node=new_node_id(learned_on, description),
                 date=learned_on,
                 thread=context.thread_id,
                 description=description,
                 subjects=subjects,
                 body=body,
+                supersedes=() if replaced is None else (replaced.node,),
+                standing=replaced.standing if by_hand else standing,
+                # Nothing checked the quote of a call that was not standing.
+                quote=quote if standing else None,
+                marked_by_hand=by_hand,
             )
         )
+        written: dict[str, object] = {"node": node}
+        if replaced is not None:
+            written["replaced"] = {
+                "node": replaced.node,
+                "description": replaced.description,
+                "body": replaced.body,
+            }
+        return json.dumps(written, ensure_ascii=False)
+
+    remember = replace(remember, remember=True, check=_standing_needs_a_quote)
 
     @tool(write=True)
     def forget(node: NodeId) -> str:
@@ -76,6 +106,13 @@ def memory_tools(
         return f'Forgot memory node "{node}".'
 
     return memory_search, memory_open, remember, forget
+
+
+def _standing_needs_a_quote(arguments: Mapping[str, JsonValue]) -> str | None:
+    quote = arguments.get("quote")
+    if arguments.get("standing") is True and not (isinstance(quote, str) and quote.strip()):
+        return "A standing fact needs a quote: the user's own words it stands on."
+    return None
 
 
 def hits_json(hits: tuple[MemoryHit, ...]) -> str:

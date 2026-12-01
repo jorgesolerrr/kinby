@@ -41,7 +41,8 @@ class Fact(_MemoryNode):
     sources: tuple[NodeId, ...] = ()
     #: The workbench its sources all came from. None on any other fact.
     workbench: str | None = None
-    #: The facts consolidation retired for this one, which stay hidden even once it is forgotten.
+    #: The facts consolidation or remember retired for this one, which stay hidden even once it
+    #: is forgotten.
     supersedes: tuple[NodeId, ...] = ()
     #: Put in every instance turn's context, as far as the budget lets (ADR 0137).
     standing: bool = False

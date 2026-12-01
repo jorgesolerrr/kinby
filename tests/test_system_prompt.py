@@ -17,7 +17,7 @@ from kinby.contracts import (
 )
 from kinby.core.dispatcher import Dispatcher, TurnConfig, build_dispatcher
 from kinby.core.events import EventLog
-from kinby.core.prompt import assemble_system_prompt, prompt_version
+from kinby.core.prompt import MEMORY_GUIDANCE, assemble_system_prompt, prompt_version
 from kinby.core.turn_runner import LangGraphRunner
 from kinby.core.turns import TurnPreparation
 from kinby.instance import load_instance
@@ -293,7 +293,9 @@ def test_prepared_prompt_does_not_drift_before_the_model_runs(tmp_path: Path) ->
             ),
         )
         skills, _ = load_skills(instance)
-        expected_version = prompt_version(assemble_system_prompt(instance, skills, _FIXED_TODAY))
+        expected_version = prompt_version(
+            assemble_system_prompt(instance, skills, _FIXED_TODAY, memory_tools=True)
+        )
 
         await _start_turn(dispatcher, "Hello")
 
@@ -344,7 +346,7 @@ def test_missing_optional_files_leave_core_sections(
             message for message in model.calls[0] if isinstance(message, SystemMessage)
         )
         assert system_message.text == (
-            "You are a personal AI teammate running on kinby.\n\n"
+            f"You are a personal AI teammate running on kinby.\n\n{MEMORY_GUIDANCE}\n\n"
             "# Skills\n"
             "Use the `skill` tool to read a skill's full instructions.\n"
             "A skill the user references arrives with its body in their message, "
