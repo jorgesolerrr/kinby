@@ -1,5 +1,8 @@
 import logging
+import sqlite3
+from contextlib import closing
 from datetime import date
+from functools import partial
 from pathlib import Path
 from uuid import UUID
 
@@ -458,9 +461,18 @@ def test_recall_folds_case_in_the_query_and_the_nodes_alike(tmp_path: Path, quer
 
 
 @pytest.mark.parametrize(
-    ("query", "found"), [("invoic \x00", True), ("inv\x00oic", True), ("\x00", False)]
+    ("query", "found"),
+    [
+        ("invoic \x00", True),
+        ("inv\x00oic", True),
+        ("\x00", False),
+        ("invoic \ud800", True),
+        ("\ud800", False),
+    ],
 )
-def test_recall_ignores_a_nul_in_the_query(tmp_path: Path, query: str, found: bool) -> None:
+def test_recall_ignores_a_nul_and_a_lone_surrogate_in_the_query(
+    tmp_path: Path, query: str, found: bool
+) -> None:
     graph = GraphStore(tmp_path)
     fact = _invoice_fact(graph, 1, "Invoices go out as PDF", "Never as Word.")
 
@@ -483,6 +495,48 @@ def test_recall_rebuilds_a_deleted_or_unreadable_search_index(tmp_path: Path) ->
     assert len(expected) == len(lessons)
     assert rebuilt == expected
     assert rebuilt_again == expected
+
+
+@pytest.mark.parametrize(
+    ("written", "damaged"),
+    [
+        pytest.param(b"workbench TEXT", b"workbencx TEXT", id="a column is missing"),
+        pytest.param(b"Install lesson 1", b"\xffnstall lesson 1", id="text is not UTF-8"),
+        pytest.param(
+            b"2026-09-01Install lesson 1", b"20x6-09-01Install lesson 1", id="a date is no date"
+        ),
+    ],
+)
+def test_recall_rebuilds_an_index_sqlite_opens_but_search_cannot_read(
+    tmp_path: Path, written: bytes, damaged: bytes
+) -> None:
+    graph = GraphStore(tmp_path)
+    _install_lessons(graph)
+    expected = graph.recall("install")
+    (index,) = (tmp_path / ".state").iterdir()
+    content = index.read_bytes()
+    assert written in content
+
+    index.write_bytes(content.replace(written, damaged))
+
+    assert graph.recall("install") == expected
+
+
+def test_recall_leaves_an_index_another_connection_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graph = GraphStore(tmp_path)
+    _install_lessons(graph)
+    expected = graph.recall("install")
+    (index,) = (tmp_path / ".state").iterdir()
+    monkeypatch.setattr(sqlite3, "connect", partial(sqlite3.connect, timeout=0))
+
+    with closing(sqlite3.connect(index, isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            graph.recall("install")
+
+    assert graph.recall("install") == expected
 
 
 def test_recall_returns_episodes_when_no_fact_matches(tmp_path: Path) -> None:

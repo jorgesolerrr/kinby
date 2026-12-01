@@ -94,18 +94,22 @@ class SearchIndex:
         """Each live node within inclusive date bounds holding any word of *query* or a word it
         begins, the best BM25 match first, then the newest. A query with no words matches every
         node. With *workbench*, only the nodes marked with it and the unmarked match."""
+        terms = _terms(query)
+        if query.split() and not terms:
+            return []
         try:
-            return self._search(query, after=after, before=before, workbench=workbench)
-        except sqlite3.DatabaseError as exc:
-            if not _broken(exc):
+            return self._search(terms, after=after, before=before, workbench=workbench)
+        except (sqlite3.DatabaseError, UnicodeDecodeError) as exc:
+            if _in_use(exc):
                 raise
-            self._path.unlink(missing_ok=True)
-            Path(f"{self._path}-journal").unlink(missing_ok=True)
-            return self._search(query, after=after, before=before, workbench=workbench)
+        # No term makes SQLite raise, so what failed is the index file.
+        self._path.unlink(missing_ok=True)
+        Path(f"{self._path}-journal").unlink(missing_ok=True)
+        return self._search(terms, after=after, before=before, workbench=workbench)
 
     def _search(
         self,
-        query: str,
+        terms: list[str],
         *,
         after: date | None,
         before: date | None,
@@ -117,10 +121,6 @@ class SearchIndex:
             db.execute("BEGIN IMMEDIATE")
             self._reindex(db)
             db.execute("COMMIT")
-            words = query.split()
-            terms = sorted({word.casefold().replace("\0", "") for word in words} - {""})
-            if words and not terms:
-                return []
             rows = db.execute(
                 f"{_LIVE_NODES} AND node_text MATCH :match "
                 "ORDER BY bm25(node_text), nodes.date DESC, nodes.node DESC"
@@ -134,7 +134,7 @@ class SearchIndex:
                 },
             )
             return [
-                Match(MemoryHit(NodeId(node), date.fromisoformat(day), description), bool(fact))
+                Match(MemoryHit(NodeId(node), _date(day), description), bool(fact))
                 for node, day, description, fact in rows
             ]
 
@@ -207,14 +207,32 @@ def _add(db: sqlite3.Connection, file: NodeFile, stamp: _Stamp) -> None:
         )
 
 
+def _terms(query: str) -> list[str]:
+    """The distinct words of *query*, casefolded, without what FTS5 and UTF-8 cannot hold: a NUL
+    and a lone surrogate."""
+    words = (
+        word.casefold().replace("\0", "").encode(errors="ignore").decode() for word in query.split()
+    )
+    return sorted(set(words) - {""})
+
+
 def _prefix(term: str) -> str:
-    """An FTS5 query for the words *term*, which holds no NUL, begins, its quotes escaped so it
-    is never syntax."""
+    """An FTS5 query for the words *term*, one of `_terms`, begins, its quotes escaped so it is
+    never syntax."""
     escaped = term.replace('"', '""')
     return f'"{escaped}"*'
 
 
-def _broken(error: sqlite3.DatabaseError) -> bool:
-    """Whether *error* means the index file is corrupt or no database, which a rebuild fixes."""
+def _date(day: str) -> date:
+    """The date a row holds. One that is no date is the index's error, as a damaged page is."""
+    try:
+        return date.fromisoformat(day)
+    except (TypeError, ValueError) as exc:
+        raise sqlite3.DataError(f"The memory search index holds the date {day!r}.") from exc
+
+
+def _in_use(error: sqlite3.DatabaseError | UnicodeDecodeError) -> bool:
+    """Whether *error* means another connection holds the index, which says nothing about the
+    file."""
     code = getattr(error, "sqlite_errorcode", 0) & 0xFF
-    return code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
