@@ -908,6 +908,7 @@ class LangGraphRunner:
         standing = (
             standing_facts(self._memory_graph()).section if self._workbench_skills is None else None
         )
+        memory = self._instance.manifest.tools.states(BuiltInToolGroup.MEMORY)
         return assemble_system_prompt(
             self._instance,
             skills,
@@ -915,7 +916,7 @@ class LangGraphRunner:
             index,
             standing=standing,
             memory_tools=self._workbench_skills is None
-            and self._instance.manifest.tools.states(BuiltInToolGroup.MEMORY).on,
+            and ToolState.OFF not in (memory.of("memory_search"), memory.of("remember")),
             owner_memory=self._owner_memory is not None,
         )
 
@@ -1725,7 +1726,7 @@ class LangGraphRunner:
             seen_urls=_seen_urls(state.messages),
             saved_outputs=turn_outputs(self._instance.manifest.state_dir, state.turn.turn_id),
             user_messages=lambda: _user_messages(
-                self._event_log.thread_events(state.turn.thread_id), state.turn
+                self._event_log.thread_events(state.turn.thread_id)
             ),
         )
         message_index = len(state.messages) - 1
@@ -2081,16 +2082,14 @@ def _seen_urls(messages: Sequence[AnyMessage]) -> set[str]:
     }
 
 
-def _user_messages(events: Sequence[Event], turn: PreparedTurnRequest) -> list[str]:
-    """What the user wrote in the thread of *events*: the message of each turn the user started,
-    and the running *turn*'s. A wake's framing and what memory or a skill added to it are not
-    the user's words."""
-    written = [
+def _user_messages(events: Sequence[Event]) -> list[str]:
+    """What the user wrote in the thread of *events*: the message of each turn the user started.
+    A wake's framing and what memory or a skill added to it are not the user's words."""
+    return [
         event.payload.message
         for event in events
         if isinstance(event.payload, TurnStarted) and isinstance(event.payload.origin, UserOrigin)
     ]
-    return [*written, turn.message] if isinstance(turn.origin, UserOrigin) else written
 
 
 def _urls(text: str) -> set[str]:

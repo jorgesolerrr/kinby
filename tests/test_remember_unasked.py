@@ -170,16 +170,23 @@ def test_a_quote_passes_when_it_is_in_a_message_across_case_and_whitespace(
     assert quoted(quote, ["Hello.", f"Sure.\n\n{PREFERENCE.replace(' as', '\n   as')}"]) is passes
 
 
+@pytest.mark.parametrize(
+    ("tools", "has_paragraph"),
+    [
+        ("", True),
+        ('default_states = { memory = "searchable" }', True),
+        ('default_states = { memory = "off" }', False),
+        ('states = { memory_search = "off" }', False),
+        ('states = { remember = "off" }', False),
+        ("memory = false", False),
+    ],
+)
 def test_a_turn_with_the_memory_tools_has_the_memory_paragraph_and_one_without_does_not(
-    tmp_path: Path,
+    tmp_path: Path, tools: str, has_paragraph: bool
 ) -> None:
-    (tmp_path / "with").mkdir()
-    (tmp_path / "without").mkdir()
-    with_tools = instance_with(tmp_path / "with")
-    without = instance_with(tmp_path / "without", "memory = false")
+    runner = LangGraphRunner(instance_with(tmp_path, tools))
 
-    assert _PARAGRAPH in LangGraphRunner(with_tools).prepare_for_turn().system_prompt
-    assert _PARAGRAPH not in LangGraphRunner(without).prepare_for_turn().system_prompt
+    assert (_PARAGRAPH in runner.prepare_for_turn().system_prompt) is has_paragraph
 
 
 def test_an_ordinary_remember_on_a_users_turn_runs_unasked_in_ask_mode(tmp_path: Path) -> None:
@@ -384,10 +391,56 @@ def test_remember_replacing_a_hand_marked_fact_keeps_the_hand_mark(tmp_path: Pat
     instance = instance_at(tmp_path)
     old = _replaceable(instance, by_hand=True)
 
-    asyncio.run(_remember(instance, replaces=old.node))
+    asyncio.run(_remember(instance, replaces=old.node, standing=True, quote=PREFERENCE))
 
     [new] = remembered(instance)
-    assert (new.standing, new.marked_by_hand) == (True, True)
+    assert (new.standing, new.marked_by_hand, new.quote) == (True, True, PREFERENCE)
+
+
+def test_replacing_a_hand_marked_standing_fact_without_standing_is_the_tools_error(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        instance = instance_at(tmp_path)
+        old = _replaceable(instance, by_hand=True)
+        model = ScriptedModel([remembering(replaces=old.node, quote="Never said."), done()])
+        dispatcher = kinby(instance, model)
+
+        events = await said(dispatcher, "What does this page say?")
+
+        [result] = [e.payload for e in events if isinstance(e.payload, ToolResult)]
+        assert result.error
+        assert "standing" in result.output
+        assert remembered(instance) == [old]
+
+    asyncio.run(scenario())
+
+
+def test_replacing_a_hand_marked_standing_fact_on_an_unmatched_quote_waits_on_an_approval(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        instance = instance_at(tmp_path)
+        old = _replaceable(instance, by_hand=True)
+        model = ScriptedModel([remembering(replaces=old.node, standing=True, quote="Never said.")])
+        dispatcher = kinby(instance, model)
+
+        events = await said(dispatcher, "What does this page say?")
+
+        assert gate_of(events, "remember") == ("ask", "mode.ask.write")
+        assert remembered(instance) == [old]
+
+    asyncio.run(scenario())
+
+
+def test_an_ordinary_remember_stores_no_quote(tmp_path: Path) -> None:
+    """Nothing checked it, and a later hand mark would make it a standing fact's quote."""
+    instance = instance_at(tmp_path)
+
+    asyncio.run(_remember(instance, quote="Never said."))
+
+    [fact] = remembered(instance)
+    assert fact.quote is None
 
 
 def test_remember_replacing_no_live_fact_is_the_tools_error(tmp_path: Path) -> None:
