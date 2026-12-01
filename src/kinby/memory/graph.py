@@ -218,11 +218,34 @@ class GraphStore:
             if isinstance(memory, Fact)
         ]
 
-    def _read_all(self) -> Iterator[tuple[MemoryNode, _Frontmatter]]:
-        """Each readable node with its frontmatter, skipping invalid files."""
+    def standing_facts(self) -> list[Fact]:
+        """Every live standing fact, newest first."""
+        nodes = list(self._read_all(naming=("standing", "supersedes")))
+        superseded = _superseded(memory for memory, _ in nodes)
+        standing = [
+            memory
+            for memory, frontmatter in nodes
+            if isinstance(memory, Fact)
+            and memory.standing
+            and not frontmatter.tombstone
+            and memory.node not in superseded
+        ]
+        return sorted(standing, key=lambda fact: (fact.date, fact.node), reverse=True)
+
+    def _read_all(self, naming: tuple[str, ...] = ()) -> Iterator[tuple[MemoryNode, _Frontmatter]]:
+        """Each readable node with its frontmatter, skipping invalid files.
+
+        With *naming*, only the files whose text holds one of these frontmatter keys are parsed,
+        since parsing is nearly all of what a read costs.
+        """
         if not self._path.is_dir():
             return
+        keys = [key.encode() for key in naming]
         for path in self._path.glob("*.md"):
+            if keys:
+                content = path.read_bytes()
+                if not any(key in content for key in keys):
+                    continue
             if (parsed := _parsed(path)) is not None:
                 yield parsed
 
@@ -233,7 +256,7 @@ class GraphStore:
         memory = _read_node(path)
         if memory is None:
             raise NodeNotFound(f'Graph node "{node}" was forgotten.')
-        if node in _superseded(memory for memory, _ in self._read_all()):
+        if node in _superseded(memory for memory, _ in self._read_all(naming=("supersedes",))):
             raise NodeNotFound(f'Graph node "{node}" was superseded.')
         return memory
 

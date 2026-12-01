@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -77,7 +77,7 @@ class InstanceMemory:
             and (below is None or (memory.date, memory.node) < below)
         ]
         page = matches[: command.limit]
-        left_out = standing_facts(self._graph).left_out
+        left_out = self._left_out(page)
         return MemoryListResult(
             items=[_summary(memory, left_out) for memory in page],
             cursor=page[-1].node if len(matches) > command.limit else None,
@@ -106,7 +106,7 @@ class InstanceMemory:
         await self._recalled(command, (memory.node,))
         thread, turn, run = _origin(memory)
         return MemoryOpenResult(
-            **_summary(memory, standing_facts(self._graph).left_out).model_dump(),
+            **_summary(memory, self._left_out([memory])).model_dump(),
             body=memory.body,
             thread=thread,
             turn=turn,
@@ -142,6 +142,12 @@ class InstanceMemory:
             self._graph.open(command.node)
         self._graph.forget(command.node, self._today())
         return MemoryForgetResult()
+
+    def _left_out(self, shown: Sequence[MemoryNode]) -> frozenset[NodeId]:
+        """The standing facts the budget leaves out, read only when *shown* holds a standing one."""
+        if any(isinstance(memory, Fact) and memory.standing for memory in shown):
+            return standing_facts(self._graph).left_out
+        return frozenset()
 
     async def _recalled(
         self, command: MemorySearchCommand | MemoryOpenCommand, nodes: tuple[NodeId, ...]
