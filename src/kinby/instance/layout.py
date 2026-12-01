@@ -34,5 +34,7 @@ MCP_FAILURES_NAME = "mcp-failures.json"
 MCP_TOOLS_NAME = "mcp-tools.json"
 #: The authored tools the last turn loaded, in the state dir.
 AUTHORED_TOOLS_NAME = "authored-tools.json"
+#: The knowledge graph's search index, in the state dir, which the node files rebuild (ADR 0137).
+MEMORY_SEARCH_NAME = "memory-search.sqlite"
 #: The saved outputs of each open turn, a folder per turn, in the state dir (ADR 0121).
 SAVED_OUTPUTS_DIR = "saved-outputs"

@@ -294,7 +294,7 @@ def _load_selected_instance(
 
 
 def _contract_client(instance: Instance, clock: Callable[[], datetime]) -> ContractClient:
-    graph = GraphStore(instance.path)
+    graph = GraphStore(instance.path, instance.manifest.state_dir)
     dispatcher = build_dispatcher(
         instance.manifest.state_dir,
         permissions=partial(load_permissions, instance),
@@ -1348,7 +1348,7 @@ def main(
                 if args.instance_directory is None and attempt and reads_owner_memory():
                     return asyncio.run(_owner_memory(args, attempt))
                 instance = _load_selected_instance(args)
-                memory = GraphStore(instance.path)
+                memory = GraphStore(instance.path, instance.manifest.state_dir)
                 match args.memory_command:
                     case "search":
                         query = " ".join(args.query)

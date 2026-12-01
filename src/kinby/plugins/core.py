@@ -46,7 +46,9 @@ def core_tools(
     """Build the complete core tool set for one model turn, which reads the time from *clock*."""
     return (
         skill_tool(skills),
-        *memory_tools(GraphStore(instance.path), today=lambda: clock().date()),
+        *memory_tools(
+            GraphStore(instance.path, instance.manifest.state_dir), today=lambda: clock().date()
+        ),
         *instance_tools(instance),
         *intake_tools(),
         *line_tools(),

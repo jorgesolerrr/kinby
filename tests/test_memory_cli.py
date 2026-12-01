@@ -13,6 +13,7 @@ from kinby.contracts import MemoryRecalled
 from kinby.core.runtime_lock import runtime_lock
 from kinby.instance import Instance, init_instance, load_instance
 from kinby.instance.database import open_database
+from kinby.instance.layout import MEMORY_SEARCH_NAME
 from kinby.memory import Episode, Fact, GraphStore, NodeId, RecappedTurn, memory_tools
 from kinby.memory.facade import RecappedRun
 from kinby.memory.tools import hits_json, open_memory
@@ -140,7 +141,12 @@ def test_memory_commands_run_while_the_instance_serves_and_change_nothing(
 
 
 def _files(directory: Path) -> dict[Path, bytes]:
-    return {path: path.read_bytes() for path in directory.rglob("*") if path.is_file()}
+    """The files under *directory* but the search index, which a search may build (ADR 0137)."""
+    return {
+        path: path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file() and path.name != MEMORY_SEARCH_NAME
+    }
 
 
 def test_memory_open_records_its_recall_for_the_coding_sessions_step(
