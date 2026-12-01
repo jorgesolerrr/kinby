@@ -79,6 +79,7 @@ class _TurnEpisodeFrontmatter(_NodeFrontmatter):
     turn: UUID
     tools: tuple[str, ...]
     workbench: str | None = None
+    statements: tuple[str, ...] = ()
     tombstone: bool = False
     forgotten: date | None = None
 
@@ -89,6 +90,7 @@ class _RunEpisodeFrontmatter(_NodeFrontmatter):
     generation: int
     tools: tuple[str, ...]
     workbench: str | None = None
+    statements: tuple[str, ...] = ()
     tombstone: bool = False
     forgotten: date | None = None
 
@@ -333,6 +335,11 @@ def _render_node(memory: MemoryNode) -> str:
     tools = (
         f"tools: {render_frontmatter_value(memory.tools)}\n" if isinstance(memory, Episode) else ""
     )
+    statements = (
+        f"statements: {render_frontmatter_value(memory.statements)}\n"
+        if isinstance(memory, Episode) and memory.statements
+        else ""
+    )
     source = "source: user\n" if isinstance(memory, Fact) and memory.added_by_user else ""
     sources = (
         f"sources: {render_frontmatter_value(memory.sources)}\n"
@@ -359,6 +366,7 @@ def _render_node(memory: MemoryNode) -> str:
         f"description: {description}\n"
         f"subjects: {subjects}\n"
         f"{tools}"
+        f"{statements}"
         f"{source}"
         f"{sources}"
         f"{supersedes}"
@@ -450,5 +458,6 @@ def _parse_node(path: Path) -> tuple[MemoryNode, _Frontmatter]:
         recaps=recaps,
         tools=frontmatter.tools,
         workbench=frontmatter.workbench,
+        statements=frontmatter.statements,
     )
     return episode, frontmatter

@@ -41,6 +41,7 @@ from kinby.contracts import (
     TurnFailed,
     TurnInterrupted,
     TurnStarted,
+    UserOrigin,
     Warning,
     is_turn_closing,
 )
@@ -50,6 +51,7 @@ from kinby.instance import Instance, RecapPolicy, reload_manifest
 from kinby.instance.layout import CLAUDE_DIR, GRAPH_DIR, MEMORY_DIR
 from kinby.instance.recap import load_recap_lens
 from kinby.memory.facade import Episode, Memory, RecappedRun, RecappedTurn, new_node_id
+from kinby.memory.quote import quoted
 from kinby.memory.session_digest import MissingSession, SessionDigest, digest_session
 from kinby.plugins.defaults.shell import bash
 
@@ -81,6 +83,10 @@ class RecapDraft(BaseModel):
     keep: bool = Field(description="Whether this turn is useful enough to keep as an episode.")
     description: str = Field(description="A short, searchable description of the turn.")
     subjects: tuple[str, ...] = Field(description="Names and topics the episode is about.")
+    statements: tuple[str, ...] = Field(
+        description="Each preference or personal detail the user stated, copied verbatim from "
+        "the user's message."
+    )
     happened: str = Field(description="What happened during the turn.")
     decided: str = Field(description="What was decided during the turn.")
     retrospective: str = Field(description="What should have gone differently.")
@@ -259,6 +265,10 @@ class RecapWriter:
             _recap_frame(events, calls, lens.text),
             manifest.models.recap,
         )
+        written = _user_message(events)
+        statements = tuple(
+            statement for statement in draft.statements if quoted(statement, written)
+        )
         episode = (
             _episode(
                 request,
@@ -267,8 +277,9 @@ class RecapWriter:
                 body=f"{_narrative(draft)}\n{_path_taken(calls)}",
                 calls=calls,
                 recorded_on=_recorded_on(events),
+                statements=statements,
             )
-            if draft.keep
+            if draft.keep or statements
             else None
         )
         await self._finish(request, episode, usage, manifest.models.recap)
@@ -468,6 +479,12 @@ def _path_taken(calls: list[ToolCall]) -> str:
     return "## Path taken\n" + "\n".join(steps)
 
 
+def _user_message(events: list[Event]) -> tuple[str, ...]:
+    """What the user wrote in the turn of *events*: none on a wake, whose message is its own."""
+    started = next(event.payload for event in events if isinstance(event.payload, TurnStarted))
+    return (started.message,) if isinstance(started.origin, UserOrigin) else ()
+
+
 def _recorded_on(events: list[Event]) -> date:
     started = next(event for event in events if isinstance(event.payload, TurnStarted))
     return started.timestamp.date()
@@ -481,6 +498,7 @@ def _episode(
     body: str,
     calls: list[ToolCall],
     recorded_on: date,
+    statements: tuple[str, ...] = (),
 ) -> Episode:
     return Episode(
         node=new_node_id(recorded_on, description),
@@ -490,6 +508,7 @@ def _episode(
         body=body,
         recaps=RecappedTurn(request.thread_id, request.turn_id),
         tools=tuple(dict.fromkeys(call.name for call in calls)),
+        statements=statements,
     )
 
 
@@ -539,13 +558,15 @@ def _narrative(draft: RecapDraft) -> str:
 def _recap_frame(events: list[Event], calls: list[ToolCall], lens: str) -> str:
     return (
         "Write a retrospective draft for this turn. Do not write facts. "
-        "Set keep to false for trivial chat with no durable outcome or reusable path.\n\n"
+        "Set keep to false for trivial chat with no durable outcome or reusable path. A turn in "
+        "which the user states a preference or a personal detail is kept: list each such "
+        "statement in statements, in the user's own words.\n\n"
         f"# Recap lens\n{lens}\n\n"
         f"# Turn events\n{_render_turn(events, calls)}\n\n"
         f"# Deterministic trace\n{_path_taken(calls)}\n\n"
         "# Output contract\n"
-        "Return whether to keep the episode, its description and subjects, and text for "
-        "What happened, What was decided, and What should have gone differently."
+        "Return whether to keep the episode, its description, subjects and statements, and text "
+        "for What happened, What was decided, and What should have gone differently."
     )
 
 
