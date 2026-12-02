@@ -1,7 +1,7 @@
 # The coding clients of the software factory's coder, appended to kinby's base image.
 ARG GH_VERSION=2.82.1
 ARG CLAUDE_CODE_VERSION=2.1.332
-ARG CODEX_VERSION=0.154.0
+ARG CODEX_VERSION=0.173.0
 ARG BUN_VERSION=1.4.2
 ARG PNPM_VERSION=10.34.6
 # The hub appends this recipe to the base image of any revision a workbench picks, and one from
