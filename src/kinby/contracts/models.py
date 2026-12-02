@@ -1873,6 +1873,15 @@ class WorkbenchLoginStartCommand(ContractModel):
     login_id: Annotated[str, Field(min_length=1)]
 
 
+class WorkbenchLoginAddCommand(ContractModel):
+    """Give the workbench one more subscription login, not signed in yet. Its volume mounts once
+    the workbench's container is recreated, and a volume already at its place is the one it keeps.
+    The result is the workbench's record."""
+
+    workbench_id: UUID
+    login: SubscriptionLogin
+
+
 class WorkbenchStopCommand(ContractModel):
     workbench_id: UUID
     force: bool = False

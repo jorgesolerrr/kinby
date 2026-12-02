@@ -1,11 +1,12 @@
-"""A workbench holds the subscription logins it was created with: each keeps its credentials in a
-volume of the workbench's own, which a recreation keeps."""
+"""A workbench holds the subscription logins it was created with or was given later: each keeps
+its credentials in a volume of the workbench's own, which a recreation keeps."""
 
 import asyncio
 from uuid import UUID
 
 from kinby.contracts import (
     WORKBENCH_CREATE,
+    WORKBENCH_LOGIN_ADD,
     WORKBENCH_LOGIN_START,
     WORKBENCH_RECREATE,
     ErrorEnvelope,
@@ -14,6 +15,8 @@ from kinby.contracts import (
     OperationState,
     StorageItem,
     StorageKind,
+    Workbench,
+    WorkbenchLoginAddCommand,
     WorkbenchLoginStartCommand,
     WorkbenchRecreateCommand,
 )
@@ -108,6 +111,91 @@ def test_a_workbench_signs_in_no_login_it_does_not_hold(tmp_path):
         assert isinstance(refused, ErrorEnvelope)
         assert 'no login "editor"' in refused.message
         assert runtime.setups == []
+
+    asyncio.run(scenario())
+
+
+def test_a_login_added_to_a_workbench_mounts_on_its_recreation_and_signs_in(tmp_path):
+    runtime = FakeRuntime()
+    hub = hub_at(tmp_path / "hub", runtime=runtime)
+
+    async def scenario() -> None:
+        client = hub_client(hub)
+        workbench_id = (await created(client)).workbench_id
+
+        workbench = await client.call(
+            WORKBENCH_LOGIN_ADD, WorkbenchLoginAddCommand(workbench_id=workbench_id, login=EDITOR)
+        )
+        recreated = await client.call(
+            WORKBENCH_RECREATE, WorkbenchRecreateCommand(workbench_id=workbench_id)
+        )
+        assert (await finished(client, recreated)).state is OperationState.SUCCEEDED
+        runtime.setup_lines = ["Open https://auth.example/device and enter AB12-C3D"]
+        runtime.setup_exits.set()
+        login = await client.call(
+            WORKBENCH_LOGIN_START,
+            WorkbenchLoginStartCommand(workbench_id=workbench_id, login_id="editor"),
+        )
+
+        assert isinstance(workbench, Workbench)
+        assert [(login.id, login.state) for login in workbench.logins] == [
+            ("editor", LoginState.PENDING)
+        ]
+        assert (
+            StorageItem(
+                kind=StorageKind.VOLUME,
+                source=f"kinby-{workbench_id}-editor",
+                destination="/root/.editor",
+                writable=True,
+            )
+            in runtime.created[-1].storage
+        )
+        assert (await finished(client, login)).state is OperationState.SUCCEEDED
+
+    asyncio.run(scenario())
+
+
+def test_a_login_added_where_the_workbench_has_a_volume_signs_in_that_volume(tmp_path):
+    """A workbench converted from a coder instance has the Codex volume from before logins were
+    declared."""
+    runtime = FakeRuntime()
+    hub = hub_at(tmp_path / "hub", runtime=runtime)
+
+    async def scenario() -> None:
+        client = hub_client(hub)
+        workbench_id = (await created(client)).workbench_id
+        kept = StorageItem(
+            kind=StorageKind.VOLUME,
+            source="kinby-coder-editor",
+            destination=EDITOR.volume,
+            writable=True,
+        )
+        hub.registry.add_storage(workbench_id, (kept,))
+
+        await client.call(
+            WORKBENCH_LOGIN_ADD, WorkbenchLoginAddCommand(workbench_id=workbench_id, login=EDITOR)
+        )
+
+        record = hub.registry.instance(workbench_id)
+        assert record is not None
+        assert [item for item in record.storage if item.destination == EDITOR.volume] == [kept]
+
+    asyncio.run(scenario())
+
+
+def test_a_workbench_takes_no_second_login_of_one_id(tmp_path):
+    hub = hub_at(tmp_path / "hub")
+
+    async def scenario() -> None:
+        client = hub_client(hub)
+        workbench_id = (await created(client, SIGNED)).workbench_id
+
+        refused = await client.call(
+            WORKBENCH_LOGIN_ADD, WorkbenchLoginAddCommand(workbench_id=workbench_id, login=EDITOR)
+        )
+
+        assert isinstance(refused, ErrorEnvelope)
+        assert refused.fields == {"login": 'Login "editor" is declared more than once.'}
 
     asyncio.run(scenario())
 

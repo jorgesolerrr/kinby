@@ -14889,6 +14889,25 @@
       "title": "WorkbenchListResult",
       "type": "object"
     },
+    "WorkbenchLoginAddCommand": {
+      "additionalProperties": false,
+      "description": "Give the workbench one more subscription login, not signed in yet. Its volume mounts once\nthe workbench's container is recreated, and a volume already at its place is the one it keeps.\nThe result is the workbench's record.",
+      "properties": {
+        "login": {
+          "$ref": "#/$defs/SubscriptionLogin"
+        },
+        "workbench_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workbench_id",
+        "login"
+      ],
+      "title": "WorkbenchLoginAddCommand",
+      "type": "object"
+    },
     "WorkbenchLoginStartCommand": {
       "additionalProperties": false,
       "description": "Run one of the workbench's subscription logins in a setup container.",
@@ -18314,6 +18333,22 @@
           ],
           "type": "object"
         },
+        "workbench.login.add": {
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/WorkbenchLoginAddCommand"
+            },
+            "result": {
+              "$ref": "#/$defs/Workbench"
+            }
+          },
+          "required": [
+            "command",
+            "result"
+          ],
+          "type": "object"
+        },
         "workbench.login.start": {
           "additionalProperties": false,
           "properties": {
@@ -18731,6 +18766,7 @@
         "workbench.restore",
         "workbench.secrets.set",
         "workbench.login.start",
+        "workbench.login.add",
         "workbench.commands.set",
         "workbench.picks.get",
         "workbench.picks.set",

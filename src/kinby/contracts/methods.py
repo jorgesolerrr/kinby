@@ -308,6 +308,7 @@ from kinby.contracts.models import (
     WorkbenchGetCommand,
     WorkbenchListCommand,
     WorkbenchListResult,
+    WorkbenchLoginAddCommand,
     WorkbenchLoginStartCommand,
     WorkbenchMemoryOpenCommand,
     WorkbenchMemorySearchCommand,
@@ -670,6 +671,9 @@ WORKBENCH_LOGIN_START = Method(
     Scope.HUB_ADMIN,
     WorkbenchLoginStartCommand,
     WorkbenchOperationResult,
+)
+WORKBENCH_LOGIN_ADD = Method(
+    "workbench.login.add", Scope.HUB_ADMIN, WorkbenchLoginAddCommand, Workbench
 )
 WORKBENCH_COMMANDS_SET = Method(
     "workbench.commands.set", Scope.HUB_ADMIN, WorkbenchCommandsSetCommand, Workbench
@@ -1051,6 +1055,7 @@ METHODS = (
     WORKBENCH_RESTORE,
     WORKBENCH_SECRETS_SET,
     WORKBENCH_LOGIN_START,
+    WORKBENCH_LOGIN_ADD,
     WORKBENCH_COMMANDS_SET,
     WORKBENCH_PICKS_GET,
     WORKBENCH_PICKS_SET,

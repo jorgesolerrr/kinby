@@ -1018,6 +1018,10 @@ export interface Contract {
       command: WorkbenchListCommand;
       result: WorkbenchListResult;
     };
+    "workbench.login.add": {
+      command: WorkbenchLoginAddCommand;
+      result: Workbench;
+    };
     "workbench.login.start": {
       command: WorkbenchLoginStartCommand;
       result: WorkbenchOperationResult;
@@ -4117,6 +4121,15 @@ export interface WorkbenchListCommand {
 }
 export interface WorkbenchListResult {
   workbenches: Workbench[];
+}
+/**
+ * Give the workbench one more subscription login, not signed in yet. Its volume mounts once
+ * the workbench's container is recreated, and a volume already at its place is the one it keeps.
+ * The result is the workbench's record.
+ */
+export interface WorkbenchLoginAddCommand {
+  login: SubscriptionLogin;
+  workbench_id: string;
 }
 /**
  * Run one of the workbench's subscription logins in a setup container.

@@ -1606,6 +1606,35 @@ class HubRegistry:
                 (json.dumps({**json.loads(held), name: commands}), str(workbench_id)),
             )
 
+    def add_workbench_login(
+        self, workbench_id: UUID, login: SubscriptionLogin, storage: tuple[StorageItem, ...]
+    ) -> None:
+        """Add *login* to the workbench's logins, not signed in, with its *storage*."""
+        with self._transaction() as connection:
+            (held,) = connection.execute(
+                "SELECT logins FROM workbenches WHERE instance_id = ?", (str(workbench_id),)
+            ).fetchone()
+            connection.execute(
+                "UPDATE workbenches SET logins = ? WHERE instance_id = ?",
+                (
+                    _LOGINS.dump_json((*_LOGINS.validate_json(held), login)).decode(),
+                    str(workbench_id),
+                ),
+            )
+            self._insert_storage(connection, workbench_id, storage)
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO logins (instance_id, login_id, state, changed_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (str(workbench_id), login.id, LoginState.PENDING.value, _now()),
+            )
+
+    def add_storage(self, instance_id: UUID, storage: tuple[StorageItem, ...]) -> None:
+        """Record more storage the instance owns, mounted from its next container on."""
+        with self._transaction() as connection:
+            self._insert_storage(connection, instance_id, storage)
+
     def set_workbench_values(self, workbench_id: UUID, values: Mapping[str, SetupValue]) -> None:
         """Set the workbench's named *values*, keeping its others."""
         with self._transaction() as connection:

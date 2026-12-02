@@ -168,6 +168,7 @@ from kinby.contracts import (
     WORKBENCH_DELETE,
     WORKBENCH_GET,
     WORKBENCH_LIST,
+    WORKBENCH_LOGIN_ADD,
     WORKBENCH_LOGIN_START,
     WORKBENCH_MEMORY_OPEN,
     WORKBENCH_MEMORY_SCOPES,
@@ -375,6 +376,7 @@ from kinby.contracts import (
     WorkbenchGetCommand,
     WorkbenchListCommand,
     WorkbenchListResult,
+    WorkbenchLoginAddCommand,
     WorkbenchLoginStartCommand,
     WorkbenchMemoryOpenCommand,
     WorkbenchMemorySearchCommand,
@@ -1073,6 +1075,7 @@ class Hub:
         dispatcher.register(WORKBENCH_RESTORE, self.restore_workbench)
         dispatcher.register(WORKBENCH_SECRETS_SET, self.set_workbench_secrets)
         dispatcher.register(WORKBENCH_LOGIN_START, self.start_workbench_login)
+        dispatcher.register(WORKBENCH_LOGIN_ADD, self.add_workbench_login)
         dispatcher.register(WORKBENCH_COMMANDS_SET, self.set_workbench_commands)
         dispatcher.register(WORKBENCH_PICKS_GET, self.workbench_picks)
         dispatcher.register(WORKBENCH_PICKS_SET, self.set_workbench_picks)
@@ -3708,6 +3711,28 @@ class Hub:
     async def set_workbench_commands(self, command: WorkbenchCommandsSetCommand) -> Workbench:
         self._active_workbench(command.workbench_id)
         self.registry.set_workbench_commands(command.workbench_id, command.name, command.commands)
+        record = self._active_workbench(command.workbench_id)
+        return await self._workbench(record, self._environment(record.path))
+
+    async def add_workbench_login(self, command: WorkbenchLoginAddCommand) -> Workbench:
+        """Give the workbench one more login, with a volume of its own unless one is already
+        where the login keeps its credentials. The container mounts it once it is recreated."""
+        record = self._active_workbench(command.workbench_id)
+        assert record.workbench is not None
+        login = command.login
+        if problems := list(login_declaration_problems((*record.workbench.logins, login))):
+            raise InvalidSetup({"login": " ".join(problems)})
+        held = any(
+            item.kind is StorageKind.VOLUME and item.destination == login.volume
+            for item in record.storage
+        )
+        volume = StorageItem(
+            kind=StorageKind.VOLUME,
+            source=f"kinby-{record.instance_id}-{login.id}",
+            destination=login.volume,
+            writable=True,
+        )
+        self.registry.add_workbench_login(record.instance_id, login, () if held else (volume,))
         record = self._active_workbench(command.workbench_id)
         return await self._workbench(record, self._environment(record.path))
 
