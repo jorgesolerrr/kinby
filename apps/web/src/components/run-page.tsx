@@ -271,7 +271,8 @@ function Attempt({
   const facts = [
     `Attempt ${attempt.attempt}`,
     version != null && `version ${version.slice(0, 7)}`,
-    engine != null && `on ${[engine, model].filter(Boolean).join(" ")}`,
+    engine != null &&
+      `on ${[engine, model ?? delegated?.models.join(", ")].filter(Boolean).join(" ")}`,
     session,
     when(started_at),
     ended_at !== null && duration(Date.parse(ended_at) - Date.parse(started_at)),

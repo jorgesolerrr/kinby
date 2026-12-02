@@ -88,6 +88,34 @@ describe("a run's page", () => {
     ).toBeDefined()
   })
 
+  it("names the models a coding client reported for an attempt that ran on its default", async () => {
+    const stopped = detail("r-stopped")
+    const delegated_run = {
+      usage_source: "claude-subscription" as const,
+      client: "claude-code",
+      models: ["claude-haiku-5-5", "claude-opus-5-5"],
+      duration_ms: 1_000,
+      client_turns: 3,
+      outcome: "completed" as const,
+      input_tokens: 1_000,
+      output_tokens: 200,
+    }
+    const attempts = stopped.attempts.map((ran) =>
+      ran.step === "implement"
+        ? { ...ran, engine: "claude" as const, model: null, usage: { delegated_run } }
+        : ran,
+    )
+    openRun("r-stopped", { "factory.run.get": () => ({ ...stopped, attempts }) })
+
+    const implement = within(await screen.findByRole("region", { name: "implement" }))
+    const [ran] = implement.getAllByRole("article")
+    expect(
+      within(ran as HTMLElement).getByText(
+        /^Attempt 1 · on claude claude-haiku-5-5, claude-opus-5-5 · claude-1 · /,
+      ),
+    ).toBeDefined()
+  })
+
   it("links a failed attempt to its step's editor, from the run", async () => {
     openRun("r-stopped")
 

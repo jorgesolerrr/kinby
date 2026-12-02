@@ -5,6 +5,7 @@ import asyncio
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from pydantic import JsonValue, SecretStr
 
 from kinby.contracts import (
@@ -383,8 +384,13 @@ def test_a_later_step_continues_a_fallbacks_session_on_the_same_engine(tmp_path)
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("own_resets", "fallback_resets"),
+    [(timedelta(seconds=1), timedelta(hours=1)), (timedelta(hours=1), timedelta(seconds=1))],
+    ids=["own-first", "fallback-first"],
+)
 def test_a_limited_fallback_parks_the_run_until_the_earlier_reset_then_tries_its_own_engine(
-    tmp_path,
+    tmp_path, own_resets, fallback_resets
 ):
     control = FakeControl()
     runtime = FakeRuntime()
@@ -394,10 +400,10 @@ def test_a_limited_fallback_parks_the_run_until_the_earlier_reset_then_tries_its
     async def scenario() -> None:
         await _home(hub)
         line = await _line(client, runtime)
-        own = limited(timedelta(seconds=1))
+        own, fallback = limited(own_resets), limited(fallback_resets)
         control.step_results = [
             own,
-            limited(timedelta(hours=1)),
+            fallback,
             StepResult(ending=StepEnding.CLEAN, session="claude-1"),
         ]
 
@@ -407,8 +413,8 @@ def test_a_limited_fallback_parks_the_run_until_the_earlier_reset_then_tries_its
                 await asyncio.sleep(0.01)
 
         assert done.run.status is FactoryRunStatus.DONE
-        assert own.resets_at is not None
-        assert done.attempts[2].started_at >= own.resets_at
+        earlier = min(reset for reset in (own.resets_at, fallback.resets_at) if reset is not None)
+        assert done.attempts[2].started_at >= earlier
         assert [(a.step, a.engine, a.ending) for a in done.attempts] == [
             ("implement", Engine.CLAUDE, StepEnding.LIMITED),
             ("implement", Engine.CODEX, StepEnding.LIMITED),

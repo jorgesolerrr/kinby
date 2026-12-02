@@ -846,7 +846,11 @@ class FactoryRuns:
         prompt = self._prompt(run, step)
         if isinstance(prompt, _Refused):
             return prompt
-        fallback = _on_fallback(step, self._registry.attempts(run.run_id))
+        fallback = (
+            _on_fallback(step, self._registry.attempts(run.run_id))
+            if step.fallback is not None
+            else None
+        )
         session = None
         if step.resume is not None and fallback is None:
             recorded = self._session(run.run_id, factory, step.resume)
@@ -1313,8 +1317,8 @@ class FactoryRuns:
         """Queue the step the plan limit stopped on its fallback, or park the run until
         *resets_at*. A fallback limited too parks it until its own engine's plan window or the
         fallback's resets, whichever comes first, and the step tries its own engine then."""
-        attempts = self._registry.attempts(run_id)
         if isinstance(step, WorkbenchAgentStep) and step.fallback is not None:
+            attempts = self._registry.attempts(run_id)
             if _on_fallback(step, attempts) is not None:
                 return self._move(run_id, FactoryRunStatus.QUEUED, step_id)
             own = attempts[-2].resets_at

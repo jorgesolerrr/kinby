@@ -16,7 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from kinby.contracts import (
+    CodingClient,
     Engine,
+    ReasoningEffort,
     RepositoryCommands,
     SetupField,
     SetupFieldKind,
@@ -85,7 +87,7 @@ def check_factory(folder: Path) -> tuple[str, ...]:
         *_clashes(factory),
         *_order(factory),
         *_resumes(factory),
-        *_fallbacks(factory),
+        *_engines(factory),
         *(f'Step "{step}" {problem}' for step, problem in off_dependents(factory)),
         *_all_off(factory),
     )
@@ -406,11 +408,23 @@ def _resumes(factory: WorkbenchFactory) -> Iterator[str]:
             )
 
 
-def _fallbacks(factory: WorkbenchFactory) -> Iterator[str]:
-    """An agent step falls back to another engine or model than its own."""
+def _engines(factory: WorkbenchFactory) -> Iterator[str]:
+    """An agent step falls back to another engine, or on its own engine to a model both name
+    apart, since a model left out may be the line's for both. Codex runs at no ``max`` effort."""
     for step in factory.steps:
-        if not isinstance(step, WorkbenchAgentStep) or step.fallback is None:
+        if not isinstance(step, WorkbenchAgentStep):
             continue
-        if (step.fallback.engine, step.fallback.model) == (step.engine, step.model):
-            own = " ".join(filter(None, (step.engine, step.model)))
-            yield f'Step "{step.id}" falls back to {own}, its own engine and model.'
+        if step.engine is Engine.CODEX and step.effort is ReasoningEffort.MAX:
+            yield f'Step "{step.id}" runs codex at effort max, which Codex does not have.'
+        fallback = step.fallback
+        if fallback is None:
+            continue
+        if fallback.engine is CodingClient.CODEX and fallback.effort is ReasoningEffort.MAX:
+            yield f'Step "{step.id}" falls back to codex at effort max, which Codex does not have.'
+        if fallback.engine == step.engine and (
+            step.model is None or fallback.model in (None, step.model)
+        ):
+            yield (
+                f'Step "{step.id}" falls back to its own engine {step.engine}, so it and its '
+                "fallback each name a model, and not the same one."
+            )
