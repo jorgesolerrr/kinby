@@ -4794,13 +4794,21 @@ class CodingClient(StrEnum):
     CODEX = "codex"
 
 
+class Engine(StrEnum):
+    """What runs an agent step: a kinby turn, or a coding client, which keeps a session."""
+
+    KINBY = "kinby"
+    CLAUDE = "claude"
+    CODEX = "codex"
+
+
 #: A model a coding client runs, by a name or alias the client accepts, such as
 #: ``claude-opus-5-5``.
 type CodingModel = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$")]
 
 
 class ReasoningEffort(StrEnum):
-    """How hard a coding client reasons. Codex has no ``max``."""
+    """How hard a coding client reasons."""
 
     LOW = "low"
     MEDIUM = "medium"
@@ -4839,8 +4847,8 @@ class StepEnding(StrEnum):
     #: The step cannot run until the user supplies what it lacks. The run stops for them, and
     #: never tries the step again or sends its work back.
     NEEDS_HUMAN = "needs-human"
-    #: The subscription's limit stopped the step's coding client. The run parks until the plan
-    #: window resets, then tries the step again without spending a retry.
+    #: The subscription's limit stopped the step's coding client. The step runs again at once on
+    #: its fallback, or the run parks until a plan window resets, spending no retry either way.
     LIMITED = "limited"
     #: The gate asked the user about a call of a kinby turn on a workbench, or the turn asked them
     #: to take over its browser. The run parks until they answer or finish the takeover, which
@@ -5103,6 +5111,12 @@ class StepAttempt(ContractModel):
     views: list[ViewId] = Field(default_factory=list)
     #: The factory version the attempt ran. None when its run kept none.
     version: GitCommit | None = None
+    #: The engine and model an agent step's attempt ran on, its own or its fallback's. The model
+    #: is None where the engine ran its default.
+    engine: Engine | None = None
+    model: CodingModel | None = None
+    #: When the plan window of a limited attempt resets. Only a limited attempt has one.
+    resets_at: AwareDatetime | None = None
     started_at: AwareDatetime
     ended_at: AwareDatetime | None
 

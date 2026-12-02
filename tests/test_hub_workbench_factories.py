@@ -374,6 +374,61 @@ def test_an_agent_step_resumes_only_an_earlier_session_of_its_own_engine(
     assert problems(tmp_path, _agents(old, new)) == [refusal]
 
 
+def _falling_back(fallback: str) -> dict[str, str]:
+    return _agents("    check: checked\n", f"    check: checked\n    fallback: {fallback}\n")
+
+
+def test_an_agent_step_falls_back_to_another_engine_or_model(tmp_path):
+    files = _falling_back("{ engine: codex, model: gpt-6.2-astra, effort: high }")
+
+    assert problems(tmp_path, files) == []
+
+
+def test_the_check_refuses_a_fallback_on_the_kinby_engine(tmp_path):
+    [problem] = problems(tmp_path, _falling_back("{ engine: kinby, model: anthropic:x }"))
+
+    assert problem.startswith("factory.yaml: steps.0.agent.fallback.engine: Input should be")
+
+
+def test_an_agent_step_falls_back_to_another_model_on_its_own_engine(tmp_path):
+    assert problems(tmp_path, _falling_back("{ engine: claude, model: claude-sonnet-5-5 }")) == []
+
+
+@pytest.mark.parametrize(
+    ("step_model", "fallback"),
+    [
+        ("claude-opus-5-5", "{ engine: claude, model: claude-opus-5-5, effort: low }"),
+        ("claude-opus-5-5", "{ engine: claude }"),
+        (None, "{ engine: claude, model: claude-sonnet-5-5 }"),
+    ],
+    ids=["same-model", "fallback-names-none", "step-names-none"],
+)
+def test_the_check_refuses_a_fallback_on_the_steps_engine_unless_both_name_other_models(
+    tmp_path, step_model, fallback
+):
+    files = _falling_back(fallback)
+    if step_model is None:
+        files = files | {
+            "factory.yaml": files["factory.yaml"].replace("    model: claude-opus-5-5\n", "", 1)
+        }
+
+    assert problems(tmp_path, files) == [
+        'Step "implement" falls back to its own engine claude, so it and its fallback each '
+        "name a model, and not the same one."
+    ]
+
+
+def test_codex_runs_at_effort_max_on_a_step_or_its_fallback(tmp_path):
+    files = _falling_back("{ engine: codex, model: gpt-6.2-astra, effort: max }")
+    files = files | {
+        "factory.yaml": files["factory.yaml"].replace(
+            "    engine: kinby\n", "    engine: codex\n    effort: max\n", 1
+        )
+    }
+
+    assert problems(tmp_path, files) == []
+
+
 INTAKE = """\
 intake:
   call: open_pull_request

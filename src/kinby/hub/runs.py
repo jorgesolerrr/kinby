@@ -3,8 +3,9 @@
 The hub queues each step for the workbench of the run's line. Each workbench takes one step at a
 time, first in, first out, across every line on it. A wait or approve step parks its run, which
 holds no workbench until a signal, its quiet time, its deadline or the user moves it on. A coding
-client the subscription's limit stopped parks its run until the plan window resets. A kinby turn
-the gate asks about parks its run until the user answers, and the answer resumes the turn.
+client the subscription's limit stopped runs its step again on the step's fallback, or parks its
+run until a plan window resets. A kinby turn the gate asks about parks its run until the user
+answers, and the answer resumes the turn.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from collections.abc import (
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import takewhile
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -38,8 +40,9 @@ from kinby.contracts import (
     ClientStepRun,
     CodeStepRun,
     CodingClient,
-    CodingSessionId,
+    CodingModel,
     CommandStepRun,
+    Engine,
     FactoryName,
     FactoryRun,
     FactoryRunAnswerCommand,
@@ -95,7 +98,7 @@ from kinby.factories.file import (
     NOTES,
     QUIET,
     ApproveStep,
-    Engine,
+    Fallback,
     InvalidFactoryFile,
     Outcome,
     Retry,
@@ -833,24 +836,38 @@ class FactoryRuns:
     ) -> ClientStepRun | _Refused:
         """What the agent step on a coding client asks its workbench to run.
 
-        An agent step that names no model takes its line's, *line_model*, when its coding client
-        runs that model's provider, and the client's default otherwise. When the step it resumes
-        recorded no session, that step fails an attempt, as it would for a value it should have
-        produced.
+        Once its own engine's last attempt ended limited, it runs on its fallback, in a new
+        session. An agent step or fallback that names no model takes its line's, *line_model*,
+        when its coding client runs that model's provider, and the client's default otherwise.
+        When the step it resumes recorded no session, that step fails an attempt, as it would for
+        a value it should have produced. A session a fallback recorded on another engine than the
+        step's is not continued: the step runs in a new one.
         """
         prompt = self._prompt(run, step)
         if isinstance(prompt, _Refused):
             return prompt
+        fallback = (
+            _on_fallback(step, self._registry.attempts(run.run_id))
+            if step.fallback is not None
+            else None
+        )
         session = None
-        if step.resume is not None:
-            session = self._session(run.run_id, factory, step.resume)
-            if session is None:
+        if step.resume is not None and fallback is None:
+            recorded = self._session(run.run_id, factory, step.resume)
+            if recorded is None:
                 return _Refused(
                     step.resume,
                     f'Step "{step.id}" resumes the session of "{step.resume}", '
                     "which this step did not record.",
                 )
-        client = CodingClient(step.engine)
+            # An attempt from before attempts recorded their engine ran on the step's own.
+            if recorded.engine in (None, step.engine):
+                session = recorded.session
+        client, model, effort = (
+            (CodingClient(step.engine), step.model, step.effort)
+            if fallback is None
+            else (fallback.engine, fallback.model, fallback.effort)
+        )
         provider, _, name = (line_model or "").partition(":")
         return ClientStepRun(
             client=client,
@@ -859,8 +876,8 @@ class FactoryRuns:
             timeout_seconds=(
                 duration_seconds(step.timeout) if step.timeout else CLIENT_TIMEOUT_SECONDS
             ),
-            model=step.model or (name if provider == _PROVIDERS[client] else None),
-            effort=step.effort,
+            model=model or (name if provider == _PROVIDERS[client] else None),
+            effort=effort,
         )
 
     def _kinby_run(
@@ -889,10 +906,9 @@ class FactoryRuns:
         )
         return AgentStepRun(prompt=prompt, model=model, answered=answered)
 
-    def _session(
-        self, run_id: UUID, factory: WorkbenchFactory, step: StepId
-    ) -> CodingSessionId | None:
-        """The newest coding client session recorded by any step that shares the step's session.
+    def _session(self, run_id: UUID, factory: WorkbenchFactory, step: StepId) -> StepAttempt | None:
+        """The attempt that recorded the newest coding client session of any step that shares the
+        step's session.
 
         Steps share a session when their resumes lead back to the same step. A step that resumes
         a lost session runs in a new one, which the steps after it continue.
@@ -911,7 +927,7 @@ class FactoryRuns:
         sharing = {step} | {other for other in resumes if first(other) == first(step)}
         return next(
             (
-                attempt.session
+                attempt
                 for attempt in reversed(self._registry.attempts(run_id))
                 if attempt.step in sharing and attempt.session is not None
             ),
@@ -1047,7 +1063,11 @@ class FactoryRuns:
         command: StepRunCommand | None = None
         while True:
             if command is None:
-                self._publish(self._registry.begin_attempt(queued.run_id, queued.step))
+                engine, model = _ran_on(queued.command)
+                begun = self._registry.begin_attempt(
+                    queued.run_id, queued.step, engine=engine, model=model
+                )
+                self._publish(begun)
                 attempt = self._registry.attempts(queued.run_id)[-1].attempt
                 command = queued.command.model_copy(update={"attempt": attempt})
             answer = await self._run_step(instance_id, command)
@@ -1256,21 +1276,22 @@ class FactoryRuns:
         A clean step goes where its outcome sends it, but fails when it records a value of
         another type than it declares. A failed one goes where the step sends its failures, or is
         tried again while its retries last, and leaves the run for a human after that. A limited
-        one parks the run until its plan window resets, and an asked one until the user answers.
+        one runs again on the step's fallback, or parks the run until a plan window resets, and
+        an asked one parks it until the user answers.
         """
         run = self._registry.run(run_id)
         if run is None or run.step is None:
             raise FactoryRunNotFound(f'Factory run "{run_id}" has no step to settle.')
+        factory = self._file(run.factory, run.version)
+        step = _step(factory, run.step) if factory is not None else None
         if result.resets_at is not None:
             self._registry.end_attempt(run_id, result)
-            return self._park_until(run_id, run.step, result.resets_at)
+            return self._limited(run_id, run.step, step, result.resets_at)
         if result.ask is not None:
             self._registry.end_attempt(run_id, result)
             parked = self._move(run_id, FactoryRunStatus.PARKED, run.step)
             self._notify_ask(parked, result.ask)
             return parked
-        factory = self._file(run.factory, run.version)
-        step = _step(factory, run.step) if factory is not None else None
         if step is not None and result.ending is StepEnding.CLEAN:
             result = _checked_types(step, result)
         if factory is None or step is None:
@@ -1289,6 +1310,20 @@ class FactoryRuns:
         ):
             self._report(factory, factory.needs_human, moved, result.summary)
         return moved
+
+    def _limited(
+        self, run_id: UUID, step_id: StepId, step: WorkbenchStep | None, resets_at: datetime
+    ) -> FactoryRun:
+        """Queue the step the plan limit stopped on its fallback, or park the run until
+        *resets_at*. A fallback limited too parks it until its own engine's plan window or the
+        fallback's resets, whichever comes first, and the step tries its own engine then."""
+        if isinstance(step, WorkbenchAgentStep) and step.fallback is not None:
+            attempts = self._registry.attempts(run_id)
+            if _on_fallback(step, attempts) is not None:
+                return self._move(run_id, FactoryRunStatus.QUEUED, step_id)
+            own = attempts[-2].resets_at
+            resets_at = min(resets_at, own) if own is not None else resets_at
+        return self._park_until(run_id, step_id, resets_at)
 
     def _move(
         self,
@@ -1477,6 +1512,29 @@ class FactoryRuns:
     def _publish(self, run: FactoryRun) -> None:
         for subscriber in self._subscribers:
             subscriber.put_nowait(run)
+
+
+def _on_fallback(step: WorkbenchAgentStep, attempts: Sequence[StepAttempt]) -> Fallback | None:
+    """The fallback the step's next attempt runs on, when its own engine's last one ended limited.
+
+    The limited attempts in a row at a step with a fallback take turns, its own engine first, so
+    an odd number of them ends on its own engine.
+    """
+    limited = takewhile(
+        lambda attempt: attempt.step == step.id and attempt.ending is StepEnding.LIMITED,
+        reversed(attempts),
+    )
+    return step.fallback if sum(1 for _ in limited) % 2 == 1 else None
+
+
+def _ran_on(command: StepRunCommand) -> tuple[Engine | None, CodingModel | None]:
+    """The engine and model an agent step's attempt runs on, and neither for any other step."""
+    match command.step:
+        case ClientStepRun(client=client, model=model):
+            return Engine(client), model
+        case AgentStepRun(model=model):
+            return Engine.KINBY, model
+    return None, None
 
 
 def _step(factory: WorkbenchFactory, step_id: StepId) -> WorkbenchStep | None:

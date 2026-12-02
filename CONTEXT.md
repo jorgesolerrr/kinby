@@ -894,6 +894,11 @@ _Avoid_: behavior (that is an **instance**'s), agent (alone, as a term)
 What runs an **agent step**: a kinby **turn** or a **coding client**. A kinby turn goes through the **gate**. A coding client keeps a session a later step can resume.
 _Avoid_: runner (that is the **turn runner**), client (for a kinby turn)
 
+### Fallback
+
+The second **coding client**, model and effort an **agent step** names, which runs the step at once, as a new attempt in a new session, when the subscription's limit stops the step's own **engine**. When the fallback is limited too, the **factory run** parks until the earlier of the two **plan window** resets, and the step tries its own engine first. Each attempt records the engine and model it ran on.
+_Avoid_: backup, failover
+
 ### Step
 
 One stage of a **factory**: an **agent step**, commands or deterministic code run on the **line**'s **workbench**, in the run's **run folder**, or a wait on a **signal** or on the user's approval. A step may guard itself with a run value (`when`): when that value is absent or false, the run passes over the step to the next one without an attempt. A wait or an approval parks the run, which holds no workbench until the signal, a deadline or the user moves it on. So does an **approval** or a **takeover** a kinby **agent step**'s turn requests, until the user answers it or finishes the takeover. A wait on the user's approval tells the user by itself, with a summary that can name the run's values. The user approves the run, or sends it back to an earlier step, with notes or none. It ends with a **step result**.
