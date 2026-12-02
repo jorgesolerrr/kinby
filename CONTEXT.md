@@ -228,7 +228,7 @@ _Avoid_: upgrade, rollout
 
 ### Instance notice
 
-Something the **hub** reports about one **instance** that the user may want to act on, without stopping it: the instance runs another kinby revision than the hub's checkout, the instance's environment lacks the hub route and the scopes the registry grants it, an **MCP server** it picked did not start or list its tools at its last **turn**, or an **MCP sign-in** the server stopped accepting. An **instance update** answers the first two.
+Something the **hub** reports about one **instance** that the user may want to act on, without stopping it: the instance runs another kinby revision than the hub's checkout, the instance's environment lacks the hub route and the scopes the registry grants it, an **MCP server** it picked did not start or list its tools at its last **turn**, an **MCP sign-in** the server stopped accepting, or **recall share** dropping to zero over the last 24 hours on the instance's own turns or on one of its **lines**' **factory runs** while it holds live **facts**. An **instance update** answers the first two.
 _Avoid_: warning, alert
 
 ### Instance removal
@@ -497,11 +497,15 @@ A hash of the **profile**'s text, recorded when a turn starts. The provider's to
 
 ### Eval arm
 
-One way of preparing the same **eval** case for comparison. The memory eval has a graph arm, which uses the case's **knowledge graph**, and a stuffing arm, which puts the case's raw transcript in the **profile** and removes the graph. Its **lesson cases** have a pull arm, which tells the agent to search memory before it starts, an index arm and a pre-search arm, named for the **memory delivery** each uses, and an embedded pre-search arm, a pre-search the eval itself ranks by how close the **facts**' embeddings lie to the task's, since the runtime has no embeddings. A control arm removes the lesson from memory and delivers nothing, so its lesson-following rate is the base rate the other arms must beat.
+One way of preparing the same **eval** case for comparison. The memory eval has a graph arm, which uses the case's **knowledge graph**, and a stuffing arm, which puts the case's raw transcript in the **profile** and removes the graph. Its **lesson cases** have a pull arm, which relies on the shipped **preamble** to search memory before starting, an index arm and a pre-search arm, named for the **memory delivery** each uses, and an embedded pre-search arm, a pre-search the eval itself ranks by how close the **facts**' embeddings lie to the task's, since the runtime has no embeddings. A control arm removes the lesson from memory and delivers nothing, or skips the first **thread** of a **preference case**, so its rate is the base rate the other arms must beat.
 
 ### Lesson case
 
 A memory **eval** case that gives the agent ordinary work, never a question about the past, while a **fact** in its memory warns against a mistake that work invites. It scores whether the agent followed the lesson, whether it **recalled** the lesson by opening it or having it pre-searched, and what its **memory tokens** were. The **eval arms** that compare how memory reaches the agent run on lesson cases.
+
+### Preference case
+
+A memory **eval** case that runs two **threads** in order: in the first, the user states a preference or personal detail once in ordinary chat; in the second, a fresh thread asks for work that preference governs. It scores both phases separately: whether the first thread saved a **standing fact** with a verified quote, and whether the second thread honoured the preference. Its control **eval arm** skips the first thread so the base rate shows whether memory made the difference.
 
 ### Memory delivery
 
