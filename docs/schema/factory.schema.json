@@ -141,6 +141,14 @@
       "title": "Closing",
       "type": "object"
     },
+    "CodingClient": {
+      "enum": [
+        "claude",
+        "codex"
+      ],
+      "title": "CodingClient",
+      "type": "string"
+    },
     "CodingModel": {
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/\\[\\]-]*$",
       "type": "string"
@@ -170,6 +178,42 @@
     "FactoryPath": {
       "minLength": 1,
       "type": "string"
+    },
+    "Fallback": {
+      "additionalProperties": false,
+      "description": "The coding client, model and effort an agent step runs on once its own plan limit stops\nit, in a fresh session.",
+      "properties": {
+        "effort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningEffort"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "engine": {
+          "$ref": "#/$defs/CodingClient"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodingModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "engine"
+      ],
+      "title": "Fallback",
+      "type": "object"
     },
     "HookName": {
       "minLength": 1,
@@ -759,6 +803,17 @@
           ],
           "default": null,
           "title": "Failed"
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "id": {
           "$ref": "#/$defs/StepId"

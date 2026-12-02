@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from kinby.contracts import (
+    Engine,
     RepositoryCommands,
     SetupField,
     SetupFieldKind,
@@ -33,7 +34,6 @@ from kinby.factories.file import (
     NOTES,
     QUIET,
     ApproveStep,
-    Engine,
     InvalidFactoryFile,
     Retry,
     SendBack,
@@ -85,6 +85,7 @@ def check_factory(folder: Path) -> tuple[str, ...]:
         *_clashes(factory),
         *_order(factory),
         *_resumes(factory),
+        *_fallbacks(factory),
         *(f'Step "{step}" {problem}' for step, problem in off_dependents(factory)),
         *_all_off(factory),
     )
@@ -403,3 +404,13 @@ def _resumes(factory: WorkbenchFactory) -> Iterator[str]:
                 f'Step "{step.id}" resumes "{step.resume}", which is not an earlier '
                 f"{step.engine} step."
             )
+
+
+def _fallbacks(factory: WorkbenchFactory) -> Iterator[str]:
+    """An agent step falls back to another engine or model than its own."""
+    for step in factory.steps:
+        if not isinstance(step, WorkbenchAgentStep) or step.fallback is None:
+            continue
+        if (step.fallback.engine, step.fallback.model) == (step.engine, step.model):
+            own = " ".join(filter(None, (step.engine, step.model)))
+            yield f'Step "{step.id}" falls back to {own}, its own engine and model.'

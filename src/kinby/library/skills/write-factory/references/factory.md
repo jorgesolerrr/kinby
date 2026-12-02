@@ -88,6 +88,7 @@ Each kind adds its own:
   - `model`: for a coding client, the client's model, such as `claude-opus-5-5`, and left out, the line's model when the engine runs its provider's models, `anthropic` for `claude` and `openai` for `codex`, else the client's default. For `kinby`, a `provider:model` such as `anthropic:claude-opus-5-5`, and left out, the line's model. The workbench must hold that provider's `<PROVIDER>_API_KEY`: setting up the line asks for it when the workbench lacks it.
   - `effort`: `low`, `medium`, `high`, `xhigh` or `max`. Codex has no `max`. Left out, the client's default. The `kinby` engine ignores it.
   - `resume`: an earlier `agent` step on the same coding client, whose session this one continues, so one session can write a change, answer its reviews and repair its checks. The `kinby` engine keeps no session, and the check refuses `resume` on it.
+  - `fallback`: `{ engine, model, effort }`, a coding client to run the step on, on the same workbench, when the subscription's limit stops its own engine. `model` and `effort` read as the step's do. The check refuses a `kinby` engine, and a fallback with the step's own engine and model. A fallback attempt starts a new session, and a later step that resumes this one continues that session only when its engine matches.
   - Both engines are offered the skills of the factory's folder, as `skills/<name>/SKILL.md`, and the workbench's picks. Each attempt's transcript is kept on the workbench, and the run shows it.
   - A coding client runs without kinby's gate: Claude Code edits and runs commands unasked, Codex runs without approvals or sandbox. Without `timeout` an attempt stops after 60 minutes.
   - A kinby turn has bash and the file tools, in the run folder only, and `view_write`, whose view the hub writes among the views of the line's owner and names in the run's attempt. A view's page is code, so the gate asks about a `view_write` that creates a view or changes its page. One that keeps the page of the owner's view changes only the data, and runs without asking. On a workbench with a browser it has the browser tools too. It goes through kinby's default gate policy: when the gate asks about a call, the run parks and the user gets a notification that names it, and their answer resumes the turn. `browser_takeover` parks the run the same way until the user finishes the takeover. The `kinby` engine ignores `timeout`: the line's budget bounds the turn.
@@ -121,7 +122,7 @@ Each kind adds its own:
 - `failed: { retry: <n> }` runs the step again up to `n` times, and records what failed, the attempt's summary, as `failure`, so a redraft reads why its draft failed. A plain `retry` records nothing.
 - The count is per step over the whole run, until the user retries or sends the run back.
 - A timed-out attempt never runs again and is never sent back.
-- A coding client that hits its subscription limit parks the run until the plan window resets, then runs again without using a retry.
+- A coding client that hits its subscription limit runs the step again at once on its `fallback`. Without one, or when the fallback hits its limit too, the run parks until the earlier plan window resets, then runs the step on its own engine again. None of it uses a retry.
 - A step declares `retry` or `failed`, never both.
 
 ### Send-back
@@ -180,7 +181,7 @@ A check is a function in the factory's folder's `hooks/`, decorated with `hook`.
 - `timed-out`: the step ran past its `timeout`. The run never tries it again.
 - `interrupted`: the hub stopped while the attempt ran. Only old runs hold it, and it counts as failed.
 - `needs-human`: the step cannot run until the user supplies what it lacks. The run stops for them.
-- `limited`: the subscription's limit stopped the step's coding client. The run waits for the reset and tries again without using a retry.
+- `limited`: the subscription's limit stopped the step's coding client. The step runs on its fallback, or the run waits for the reset and tries again, without using a retry.
 - `asked`: the gate asked about a call of the step's kinby turn, or the turn asked the user to take over its browser. The run parks until the user answers or finishes the takeover, which resumes the turn without using a retry.
 
 ## Tools

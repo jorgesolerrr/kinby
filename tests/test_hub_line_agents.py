@@ -14,6 +14,7 @@ from kinby.contracts import (
     AgentStepRun,
     ClientStepRun,
     CodingClient,
+    Engine,
     ErrorCode,
     ErrorEnvelope,
     FactoryGetCommand,
@@ -303,5 +304,116 @@ def test_the_hub_reads_an_attempts_transcript_from_the_runs_workbench(tmp_path):
         assert command == asked
         assert isinstance(missing, ErrorEnvelope)
         assert missing.code is ErrorCode.NOT_FOUND
+
+    asyncio.run(scenario())
+
+
+def _falling_back(fallback: str) -> dict[str, str]:
+    """The tickets factory with its implement step falling back to *fallback*."""
+    return AGENTS | {
+        "factory.yaml": AGENTS["factory.yaml"].replace(
+            "    timeout: 90m\n", f"    timeout: 90m\n    fallback: {fallback}\n", 1
+        )
+    }
+
+
+TO_CODEX = _falling_back("{ engine: codex, model: gpt-6.2-astra, effort: medium }")
+
+
+def test_a_limited_step_runs_again_at_once_on_its_fallback_in_a_fresh_session(tmp_path):
+    control = FakeControl()
+    control.step_results = [
+        limited(timedelta(hours=1)),
+        StepResult(ending=StepEnding.CLEAN, session="codex-1"),
+    ]
+    runtime = FakeRuntime()
+    hub = _hub(tmp_path, control, runtime, TO_CODEX)
+    client = hub_client(hub)
+
+    async def scenario() -> None:
+        await _home(hub)
+        line = await _line(client, runtime)
+
+        run = await _handed_in(client, line, 12)
+        done = await settled(hub, run.run_id)
+
+        assert done.run.status is FactoryRunStatus.DONE
+        [_, (_, fallback), (_, fix)] = control.steps
+        assert fallback.step == ClientStepRun(
+            client=CodingClient.CODEX,
+            prompt="Implement the issue.\n",
+            timeout_seconds=5400,
+            model="gpt-6.2-astra",
+            effort=ReasoningEffort.MEDIUM,
+        )
+        assert isinstance(fix.step, ClientStepRun)
+        assert (fix.step.client, fix.step.resume) == (CodingClient.CLAUDE, None)
+        assert [(a.step, a.engine, a.model, a.ending) for a in done.attempts] == [
+            ("implement", Engine.CLAUDE, "claude-opus-5-5", StepEnding.LIMITED),
+            ("implement", Engine.CODEX, "gpt-6.2-astra", StepEnding.CLEAN),
+            ("fix", Engine.CLAUDE, None, StepEnding.CLEAN),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_a_later_step_continues_a_fallbacks_session_on_the_same_engine(tmp_path):
+    control = FakeControl()
+    control.step_results = [
+        limited(timedelta(hours=1)),
+        StepResult(ending=StepEnding.CLEAN, session="claude-2"),
+    ]
+    runtime = FakeRuntime()
+    hub = _hub(tmp_path, control, runtime, _falling_back("{ engine: claude, model: sonnet }"))
+    client = hub_client(hub)
+
+    async def scenario() -> None:
+        await _home(hub)
+        line = await _line(client, runtime)
+
+        run = await _handed_in(client, line, 12)
+        await settled(hub, run.run_id)
+
+        [_, (_, fallback), (_, fix)] = control.steps
+        assert isinstance(fallback.step, ClientStepRun)
+        assert (fallback.step.model, fallback.step.resume) == ("sonnet", None)
+        assert isinstance(fix.step, ClientStepRun)
+        assert fix.step.resume == "claude-2"
+
+    asyncio.run(scenario())
+
+
+def test_a_limited_fallback_parks_the_run_until_the_earlier_reset_then_tries_its_own_engine(
+    tmp_path,
+):
+    control = FakeControl()
+    runtime = FakeRuntime()
+    hub = _hub(tmp_path, control, runtime, TO_CODEX)
+    client = hub_client(hub)
+
+    async def scenario() -> None:
+        await _home(hub)
+        line = await _line(client, runtime)
+        own = limited(timedelta(seconds=1))
+        control.step_results = [
+            own,
+            limited(timedelta(hours=1)),
+            StepResult(ending=StepEnding.CLEAN, session="claude-1"),
+        ]
+
+        run = await _handed_in(client, line, 12)
+        async with asyncio.timeout(5):
+            while (done := await settled(hub, run.run_id)).run.status is FactoryRunStatus.PARKED:
+                await asyncio.sleep(0.01)
+
+        assert done.run.status is FactoryRunStatus.DONE
+        assert own.resets_at is not None
+        assert done.attempts[2].started_at >= own.resets_at
+        assert [(a.step, a.engine, a.ending) for a in done.attempts] == [
+            ("implement", Engine.CLAUDE, StepEnding.LIMITED),
+            ("implement", Engine.CODEX, StepEnding.LIMITED),
+            ("implement", Engine.CLAUDE, StepEnding.CLEAN),
+            ("fix", Engine.CLAUDE, StepEnding.CLEAN),
+        ]
 
     asyncio.run(scenario())

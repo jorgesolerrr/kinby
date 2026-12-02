@@ -48,6 +48,11 @@ export type StepValue = boolean | number | string;
  * How one attempt at a step ended.
  */
 export type StepEnding = "clean" | "failed" | "timed-out" | "interrupted" | "needs-human" | "limited" | "asked";
+/**
+ * What runs an agent step: a kinby turn, or a coding client, which keeps a session.
+ */
+export type Engine = "kinby" | "claude" | "codex";
+export type CodingModel = string;
 export type DelegatedRunOutcome = "completed" | "failed" | "limited";
 export type UsageSource = "api" | "claude-subscription" | "chatgpt-subscription";
 export type ViewId = string;
@@ -188,7 +193,6 @@ export type ReminderTrigger = "scheduled" | "catch-up";
 export type CompletionOutcome = "work" | "no-work";
 export type TurnVerdict = "good" | "bad";
 export type HookName = string;
-export type CodingModel = string;
 export type CodingClient = "claude" | "codex";
 /**
  * How hard a coding client reasons. Codex has no ``max``.
@@ -1677,7 +1681,10 @@ export interface StepAttempt {
   attempt: number;
   ended_at: string | null;
   ending: StepEnding | null;
+  engine?: Engine | null;
+  model?: CodingModel | null;
   outcome: string | null;
+  resets_at?: string | null;
   session?: string | null;
   started_at: string;
   step: StepId;

@@ -20,9 +20,11 @@ from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic.dataclasses import dataclass
 
 from kinby.contracts import (
+    CodingClient,
     CodingModel,
     CommandListName,
     CronSchedule,
+    Engine,
     FactoryName,
     HookName,
     ReasoningEffort,
@@ -197,12 +199,15 @@ class WorkbenchCommandStep(_WorkbenchWork):
     run: tuple[Annotated[str, Field(min_length=1)] | RepositoryCommands, ...] = Field(min_length=1)
 
 
-class Engine(StrEnum):
-    """What runs an agent step: a kinby turn, or a coding client, which keeps a session."""
+@dataclass(frozen=True, kw_only=True, config=_DECLARATION)
+class Fallback:
+    """The coding client, model and effort an agent step runs on once its own plan limit stops
+    it, in a fresh session."""
 
-    KINBY = "kinby"
-    CLAUDE = "claude"
-    CODEX = "codex"
+    engine: CodingClient
+    #: None leaves the coding client's default.
+    model: CodingModel | None = None
+    effort: ReasoningEffort | None = None
 
 
 @dataclass(frozen=True, kw_only=True, config=_DECLARATION)
@@ -218,6 +223,7 @@ class WorkbenchAgentStep(_WorkbenchWork):
     effort: ReasoningEffort | None = None
     #: An earlier agent step on the same coding client, whose session this one continues.
     resume: StepId | None = None
+    fallback: Fallback | None = None
 
 
 @dataclass(frozen=True, kw_only=True, config=_DECLARATION)

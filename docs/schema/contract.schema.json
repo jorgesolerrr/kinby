@@ -2048,6 +2048,16 @@
       "title": "EndFrame",
       "type": "object"
     },
+    "Engine": {
+      "description": "What runs an agent step: a kinby turn, or a coding client, which keeps a session.",
+      "enum": [
+        "kinby",
+        "claude",
+        "codex"
+      ],
+      "title": "Engine",
+      "type": "string"
+    },
     "EnvVariable": {
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
       "type": "string"
@@ -11293,6 +11303,28 @@
             }
           ]
         },
+        "engine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Engine"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CodingModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "outcome": {
           "anyOf": [
             {
@@ -11302,6 +11334,18 @@
               "type": "null"
             }
           ]
+        },
+        "resets_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "session": {
           "anyOf": [

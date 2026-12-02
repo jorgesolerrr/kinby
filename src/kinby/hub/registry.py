@@ -21,9 +21,11 @@ from kinby.contracts import (
     AvatarShape,
     ChannelFailure,
     ChannelKindName,
+    CodingModel,
     CommandListName,
     DeclaredSetup,
     DeliveryStatus,
+    Engine,
     FactoryName,
     FactoryRun,
     FactoryRunStatus,
@@ -522,6 +524,13 @@ class HubRegistry:
             self._add_columns(connection, "step_attempts", {"version": "TEXT"})
             # The earliest step skipped over by ``when`` on the way into this attempt.
             self._add_columns(connection, "step_attempts", {"skipped_from": "TEXT"})
+            # The engine and model an agent step's attempt ran on, and when the plan window of a
+            # limited attempt resets. Null for any other.
+            self._add_columns(
+                connection,
+                "step_attempts",
+                {"engine": "TEXT", "model": "TEXT", "resets_at": "TEXT"},
+            )
             # The factory role each instance picked, from before factories ran on workbenches.
             connection.execute("DROP TABLE IF EXISTS factory_members")
             # Null for a git skill added before the hub recorded the hash it landed with.
@@ -2378,9 +2387,11 @@ class HubRegistry:
         step: StepId,
         status: FactoryRunStatus = FactoryRunStatus.RUNNING,
         summary: str = "",
+        engine: Engine | None = None,
+        model: CodingModel | None = None,
     ) -> FactoryRun:
-        """Open the next attempt at *step* with *summary*, on the run's factory version, and put
-        the run in *status* at it.
+        """Open the next attempt at *step* with *summary*, on the run's factory version and the
+        *engine* and *model* an agent step runs on, and put the run in *status* at it.
 
         A run parked at a wait or an approval keeps its attempt open until it moves on.
         """
@@ -2390,16 +2401,27 @@ class HubRegistry:
                 """
                 INSERT INTO step_attempts (
                     run_id, step, attempt, result_values, summary, version, skipped_from,
-                    started_at
+                    engine, model, started_at
                 )
                 SELECT ?, ?, COUNT(*) + 1, '{}', ?, (
                     SELECT version FROM factory_runs WHERE id = ?
                 ), (
                     SELECT skipped_from FROM factory_runs WHERE id = ?
-                ), ? FROM step_attempts
+                ), ?, ?, ? FROM step_attempts
                 WHERE run_id = ? AND step = ?
                 """,
-                (str(run_id), step, summary, str(run_id), str(run_id), now, str(run_id), step),
+                (
+                    str(run_id),
+                    step,
+                    summary,
+                    str(run_id),
+                    str(run_id),
+                    engine,
+                    model,
+                    now,
+                    str(run_id),
+                    step,
+                ),
             )
             connection.execute(
                 """
@@ -2441,7 +2463,7 @@ class HubRegistry:
                 """
                 UPDATE step_attempts
                 SET ending = ?, outcome = ?, result_values = ?, summary = ?, session = ?,
-                    usage = ?, ask = ?, views = ?, ended_at = ?
+                    usage = ?, ask = ?, views = ?, resets_at = ?, ended_at = ?
                 WHERE run_id = ? AND ended_at IS NULL
                 """,
                 (
@@ -2453,6 +2475,7 @@ class HubRegistry:
                     result.usage.model_dump_json() if result.usage is not None else None,
                     result.ask.model_dump_json() if result.ask is not None else None,
                     json.dumps(result.views),
+                    result.resets_at.isoformat() if result.resets_at is not None else None,
                     _now(),
                     str(run_id),
                 ),
@@ -2496,7 +2519,7 @@ class HubRegistry:
                 """
                 SELECT
                     step, attempt, ending, outcome, result_values, summary, session, usage,
-                    ask, answer, views, version, started_at, ended_at
+                    ask, answer, views, version, engine, model, resets_at, started_at, ended_at
                 FROM step_attempts
                 WHERE run_id = ? AND rowid > ? AND (? IS NULL OR rowid <= ?)
                 ORDER BY rowid
@@ -2517,6 +2540,9 @@ class HubRegistry:
                 answer=StepAnswer.model_validate_json(answer) if answer is not None else None,
                 views=json.loads(views),
                 version=version,
+                engine=Engine(engine) if engine is not None else None,
+                model=model,
+                resets_at=datetime.fromisoformat(resets_at) if resets_at is not None else None,
                 started_at=datetime.fromisoformat(started_at),
                 ended_at=datetime.fromisoformat(ended_at) if ended_at is not None else None,
             )
@@ -2533,6 +2559,9 @@ class HubRegistry:
                 answer,
                 views,
                 version,
+                engine,
+                model,
+                resets_at,
                 started_at,
                 ended_at,
             ) in rows

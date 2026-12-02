@@ -74,6 +74,20 @@ describe("a run's page", () => {
     ).toBeDefined()
   })
 
+  it("names the engine and model each agent attempt ran on, a fallback's among them", async () => {
+    const stopped = detail("r-stopped")
+    const attempts = stopped.attempts.map((ran) =>
+      ran.step === "implement" ? { ...ran, engine: "codex" as const, model: "gpt-6.2-astra" } : ran,
+    )
+    openRun("r-stopped", { "factory.run.get": () => ({ ...stopped, attempts }) })
+
+    const implement = within(await screen.findByRole("region", { name: "implement" }))
+    const [ran] = implement.getAllByRole("article")
+    expect(
+      within(ran as HTMLElement).getByText(/^Attempt 1 · on codex gpt-6\.2-astra · claude-1 · /),
+    ).toBeDefined()
+  })
+
   it("links a failed attempt to its step's editor, from the run", async () => {
     openRun("r-stopped")
 

@@ -374,6 +374,30 @@ def test_an_agent_step_resumes_only_an_earlier_session_of_its_own_engine(
     assert problems(tmp_path, _agents(old, new)) == [refusal]
 
 
+def _falling_back(fallback: str) -> dict[str, str]:
+    return _agents("    check: checked\n", f"    check: checked\n    fallback: {fallback}\n")
+
+
+def test_an_agent_step_falls_back_to_another_engine_or_model(tmp_path):
+    files = _falling_back("{ engine: codex, model: gpt-6.2-astra, effort: high }")
+
+    assert problems(tmp_path, files) == []
+
+
+def test_the_check_refuses_a_fallback_on_the_kinby_engine(tmp_path):
+    [problem] = problems(tmp_path, _falling_back("{ engine: kinby, model: anthropic:x }"))
+
+    assert problem.startswith("factory.yaml: steps.0.agent.fallback.engine: Input should be")
+
+
+def test_the_check_refuses_a_fallback_to_the_steps_own_engine_and_model(tmp_path):
+    files = _falling_back("{ engine: claude, model: claude-opus-5-5, effort: low }")
+
+    assert problems(tmp_path, files) == [
+        'Step "implement" falls back to claude claude-opus-5-5, its own engine and model.'
+    ]
+
+
 INTAKE = """\
 intake:
   call: open_pull_request

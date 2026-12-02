@@ -206,6 +206,7 @@ from kinby.contracts import (
     ControlToken,
     DeclaredSetup,
     DrainState,
+    Engine,
     ErrorCode,
     FactoryChangeCommand,
     FactoryChangePreview,
@@ -423,7 +424,6 @@ from kinby.core.routing import Dispatcher
 from kinby.factories import SHIPPED_FACTORIES, ships_recipe
 from kinby.factories.check import login_declaration_problems
 from kinby.factories.file import (
-    Engine,
     RecipeName,
     WorkbenchAgentStep,
     WorkbenchFactory,
