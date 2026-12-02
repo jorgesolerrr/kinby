@@ -195,7 +195,7 @@ export type TurnVerdict = "good" | "bad";
 export type HookName = string;
 export type CodingClient = "claude" | "codex";
 /**
- * How hard a coding client reasons. Codex has no ``max``.
+ * How hard a coding client reasons.
  */
 export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type ApprovalDecision = "approve" | "deny" | "allow_in_routine" | "mark_read_only";

@@ -418,7 +418,7 @@ def test_the_check_refuses_a_fallback_on_the_steps_engine_unless_both_name_other
     ]
 
 
-def test_the_check_refuses_codex_at_effort_max_on_a_step_or_its_fallback(tmp_path):
+def test_codex_runs_at_effort_max_on_a_step_or_its_fallback(tmp_path):
     files = _falling_back("{ engine: codex, model: gpt-6.2-astra, effort: max }")
     files = files | {
         "factory.yaml": files["factory.yaml"].replace(
@@ -426,10 +426,7 @@ def test_the_check_refuses_codex_at_effort_max_on_a_step_or_its_fallback(tmp_pat
         )
     }
 
-    assert problems(tmp_path, files) == [
-        'Step "implement" falls back to codex at effort max, which Codex does not have.',
-        'Step "review" runs codex at effort max, which Codex does not have.',
-    ]
+    assert problems(tmp_path, files) == []
 
 
 INTAKE = """\

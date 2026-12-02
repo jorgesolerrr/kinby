@@ -4808,7 +4808,7 @@ type CodingModel = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]
 
 
 class ReasoningEffort(StrEnum):
-    """How hard a coding client reasons. Codex has no ``max``."""
+    """How hard a coding client reasons."""
 
     LOW = "low"
     MEDIUM = "medium"

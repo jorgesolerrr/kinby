@@ -4,7 +4,7 @@ Ticket [#1598](https://github.com/jorgesolerrr/kinby/issues/1598). Until now, a 
 
 ## Decision
 
-- **An agent step can name a fallback.** `fallback: { engine, model, effort }` in `factory.yaml`, on the step. The engine is a coding client, `claude` or `codex`, so the schema refuses `kinby`. A fallback on the step's own engine needs both the step and the fallback to name a model, and different ones, since a model left out may resolve to the line's for both. The factory check refuses any other, and Codex at effort `max`, on a step or a fallback. The fallback runs on the step's workbench.
+- **An agent step can name a fallback.** `fallback: { engine, model, effort }` in `factory.yaml`, on the step. The engine is a coding client, `claude` or `codex`, so the schema refuses `kinby`. A fallback on the step's own engine needs both the step and the fallback to name a model, and different ones, since a model left out may resolve to the line's for both. The factory check refuses any other. The fallback runs on the step's workbench.
 - **A limited attempt runs again at once on the fallback.** The hub queues the step again as a new attempt instead of parking the run. It spends no retry.
 - **A fallback limited too parks the run until the earlier reset**, its own engine's or the fallback's, and the woken step tries its own engine first. The limited attempts in a row at a step take turns, its own engine first. The hub reads which engine is next from that count, so it needs no extra state, and a hub restart keeps the turn.
 - **Each attempt records the engine and model it ran on, and when a limited attempt's plan window resets.** The run's page names the engine and model. Usage already splits by usage source, so a fallback's spend shows under its own source.

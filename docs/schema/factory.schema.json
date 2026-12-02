@@ -279,7 +279,7 @@
       ]
     },
     "ReasoningEffort": {
-      "description": "How hard a coding client reasons. Codex has no ``max``.",
+      "description": "How hard a coding client reasons.",
       "enum": [
         "low",
         "medium",
