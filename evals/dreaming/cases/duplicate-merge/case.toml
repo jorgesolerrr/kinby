@@ -2,7 +2,7 @@ name = "duplicate-merge"
 today = 2026-11-20
 
 # Three facts tell one lesson; one fact replaces them all and cites every source they cite.
-[[replacements]]
+[[facts]]
 supersedes = [
     "2026-09-11-01a21bc422e170a4a5d97f7f4c065842-staging-deploys-need-staging-key-loaded-from-the-vault-first",
     "2026-09-25-01a21bc422e170a4a5d97f80f0088091-make-deploy-staging-refuses-to-start-without-staging-key",

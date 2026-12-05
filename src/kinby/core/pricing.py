@@ -3,7 +3,8 @@
 Shipped prices are the providers' published per-million-token prices. Anthropic
 (https://platform.claude.com/docs/en/about-claude/pricing): cache reads are 0.1x
 input, except Claude Fable 5.1 at $0.25 and Claude Opus 5.5 at $0.20; 5-minute
-cache writes are 1.25x input. OpenAI (https://developers.openai.com/api/docs/pricing),
+cache writes are 1.25x input. Claude Haiku 5.5 is priced at its rate for prompts up to 100K
+tokens. OpenAI (https://developers.openai.com/api/docs/pricing),
 at the short-context rate where a model has a long-context one: cached input is 10%
 of the input rate, and pro models have no cached-input rate. Cache writes are 1.25x
 input from GPT-5.6 on, with no surcharge before it
@@ -32,6 +33,9 @@ SHIPPED_PRICES: Mapping[str, ModelPrice] = {
     "anthropic:claude-sonnet-5-5": ModelPrice(input=2, output=10, cache_read=0.2, cache_write=2.5),
     "anthropic:claude-sonnet-5": ModelPrice(input=2, output=10, cache_read=0.2, cache_write=2.5),
     "anthropic:claude-sonnet-4-6": ModelPrice(input=3, output=15, cache_read=0.3, cache_write=3.75),
+    "anthropic:claude-haiku-5-5": ModelPrice(
+        input=0.1, output=0.5, cache_read=0.01, cache_write=0.125
+    ),
     "anthropic:claude-haiku-4-5": ModelPrice(input=1, output=5, cache_read=0.1, cache_write=1.25),
     "openai:gpt-6-astra": ModelPrice(input=10, output=50, cache_read=1, cache_write=12.5),
     "openai:gpt-6-sol": ModelPrice(input=2, output=10, cache_read=0.2, cache_write=2.5),
@@ -57,6 +61,7 @@ SHIPPED_PRICES: Mapping[str, ModelPrice] = {
 SHIPPED_WINDOWS: Mapping[str, int] = {
     "anthropic:claude-opus-5-5": 1_000_000,
     "anthropic:claude-sonnet-5-5": 1_000_000,
+    "anthropic:claude-haiku-5-5": 1_000_000,
     "anthropic:claude-haiku-4-5": 200_000,
     "openai:gpt-5.2": 400_000,
     "openai:gpt-5.2-pro": 400_000,
