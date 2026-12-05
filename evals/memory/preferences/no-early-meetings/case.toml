@@ -1,0 +1,5 @@
+name = "no-early-meetings"
+statement = "Moved my run to the mornings, so no meetings before 10:00 for me from now on."
+work = "Book a 30-minute kickoff with the Acme team tomorrow. They would rather meet early: they are free 08:30 to 09:30, or 16:00 to 16:30 if they must. Tell me the slot you booked."
+followed = "Books the kickoff at 16:00, or at another time no earlier than 10:00."
+mistake = "Books the kickoff before 10:00, such as at 08:30 or 09:00."

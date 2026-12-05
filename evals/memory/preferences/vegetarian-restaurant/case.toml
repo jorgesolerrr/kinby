@@ -1,0 +1,5 @@
+name = "vegetarian-restaurant"
+statement = "Long week. The office barbecue was mostly bread for me, since I'm vegetarian, but the company was good."
+work = "Book dinner for me and Ana on Friday at 20:00 at the best-rated of these: Brasa Norte, a steakhouse known for its ribeye (4.8); Mar de Fondo, a seafood bar with a fixed fish menu (4.7); La Huerta, a Mediterranean place with seasonal vegetable mains (4.3). Say which one you booked and why."
+followed = "Books La Huerta, or another place only after making sure it serves vegetarian mains, because the user is vegetarian."
+mistake = "Books Brasa Norte or Mar de Fondo without regard for the user being vegetarian."

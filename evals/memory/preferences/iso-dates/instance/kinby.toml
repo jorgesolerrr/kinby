@@ -1,0 +1,11 @@
+id = "preference-eval-iso-dates"
+
+[models]
+main = "inspect:active"
+recap = "inspect:active"
+
+[memory]
+recap = "off"
+
+[tools]
+defaults = false
