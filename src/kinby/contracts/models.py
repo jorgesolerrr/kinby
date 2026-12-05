@@ -1641,8 +1641,20 @@ class McpServerFailed(ContractModel):
     server: McpServerName
 
 
+class ZeroRecall(ContractModel):
+    """Work over the last 24 hours recalled no fact while the instance holds live facts: its
+    recall share dropped to zero."""
+
+    code: Literal["zero_recall"] = "zero_recall"
+    message: str
+    #: The line whose factory runs did the work, None for the instance's own turns.
+    line_id: UUID | None = None
+    #: The work in the last 24 hours.
+    work: int
+
+
 InstanceNotice = Annotated[
-    RevisionBehind | HubRouteMissing | McpServerFailed,
+    RevisionBehind | HubRouteMissing | McpServerFailed | ZeroRecall,
     Field(discriminator="code"),
 ]
 
@@ -2616,6 +2628,11 @@ class WorkRecall(ContractModel):
     never_recalled: list[LiveFact]
     #: Every week of the range, oldest first.
     weeks: list[RecallWeek]
+    #: Of the work, the instance's own turns, chat and routines. The rest is factory runs. 0 from
+    #: a core older than the split.
+    turns: int = 0
+    #: Of the instance's own turns, the ones that recalled a fact.
+    turns_recalled: int = 0
 
 
 class StatsGetResult(ContractModel):

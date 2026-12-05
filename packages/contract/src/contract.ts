@@ -2126,7 +2126,7 @@ export interface InstanceSummary {
   instance_id: string;
   intended_state: IntendedState;
   manifest_id: string;
-  notices: (RevisionBehind | HubRouteMissing | McpServerFailed)[];
+  notices: (RevisionBehind | HubRouteMissing | McpServerFailed | ZeroRecall)[];
   persona_name: string | null;
   process: ProcessState;
   runtime_id: string;
@@ -2159,6 +2159,16 @@ export interface McpServerFailed {
   code: "mcp_server_failed";
   message: string;
   server: McpServerName;
+}
+/**
+ * Work over the last 24 hours recalled no fact while the instance holds live facts: its
+ * recall share dropped to zero.
+ */
+export interface ZeroRecall {
+  code: "zero_recall";
+  line_id?: string | null;
+  message: string;
+  work: number;
 }
 /**
  * Run one of the instance's subscription logins in a setup container.
@@ -3429,6 +3439,8 @@ export interface WorkRecall {
   facts: number;
   never_recalled: LiveFact[];
   recalled: number;
+  turns?: number;
+  turns_recalled?: number;
   weeks: RecallWeek[];
   work: number;
 }

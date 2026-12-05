@@ -20,6 +20,7 @@ const NOTICE_TITLES: Record<InstanceNotice["code"], string> = {
   revision_behind: "Behind the hub",
   hub_route_missing: "No hub route",
   mcp_server_failed: "MCP server failed",
+  zero_recall: "Zero recall",
 }
 
 /** What a notice the hub reports about an instance is called. A failed MCP server is named. */

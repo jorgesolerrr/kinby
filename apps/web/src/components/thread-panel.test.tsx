@@ -176,6 +176,22 @@ describe("a thread's panel", () => {
       expect(window.location.pathname).toBe("/instances/hub-ada/config/skills")
     })
 
+    it("shows a zero recall, opening the instance's Stats tab", async () => {
+      const message = "None of the 5 own turns in the last 24 hours recalled a fact."
+      const { subscription } = openThread({}, undefined, undefined, undefined, [
+        { code: "zero_recall", message, work: 5 },
+      ])
+      await act(async () => subscription().subscribed(0))
+      const user = userEvent.setup()
+
+      const alert = screen.getByRole("alert")
+      expect(alert.textContent).toContain("Zero recall")
+      expect(alert.textContent).toContain(message)
+
+      await user.click(within(alert).getByRole("button", { name: "Stats" }))
+      expect(window.location.pathname).toBe("/instances/hub-ada/stats")
+    })
+
     it("keeps one alert for each failed MCP server, even when two failed alike", async () => {
       const failed = (server: string) => ({
         code: "mcp_server_failed" as const,

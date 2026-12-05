@@ -16,11 +16,22 @@ import { useView } from "@/hooks/use-view"
 import { when } from "@/lib/config-changes"
 import { takeFocus } from "@/lib/focus"
 import { type InstanceNotice, noticeKey, noticeTitle } from "@/lib/instances"
-import { closePane, openCore, openPane, openSkills, openView, useOpenPane } from "@/lib/selection"
+import {
+  closePane,
+  openCore,
+  openPane,
+  openSkills,
+  openStats,
+  openView,
+  useOpenPane,
+} from "@/lib/selection"
 import { threadStore } from "@/lib/thread-store"
 import { CircleAlertIcon, GlobeIcon, LayoutDashboardIcon, TriangleAlertIcon } from "lucide-react"
 
-/** Where each notice is answered: an update in Core version, or the MCP server's pick in Skills. */
+/**
+ * Where each notice is answered: an update in Core version, the MCP server's pick in Skills, or
+ * the recall share in Stats.
+ */
 const ANSWERS: Record<
   InstanceNotice["code"],
   { label: string; open: (instanceId: string) => void }
@@ -28,6 +39,7 @@ const ANSWERS: Record<
   revision_behind: { label: "Update", open: openCore },
   hub_route_missing: { label: "Update", open: openCore },
   mcp_server_failed: { label: "Skills", open: openSkills },
+  zero_recall: { label: "Stats", open: openStats },
 }
 
 /**

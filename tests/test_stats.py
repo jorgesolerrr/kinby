@@ -1426,6 +1426,38 @@ def test_stats_get_counts_the_work_that_recalled_a_fact_and_the_facts_no_work_re
     assert (result.recall.work, result.recall.recalled) == (4, 2)
     assert result.recall.facts == 3
     assert [fact.node for fact in result.recall.never_recalled] == [unread, dreamt]
+    assert (result.recall.turns, result.recall.turns_recalled) == (2, 1)
+
+
+def test_stats_get_counts_no_standing_fact_in_the_prompt_as_a_turns_recall(
+    tmp_path: Path,
+) -> None:
+    graph = GraphStore(tmp_path)
+    _learned(graph, date(2026, 8, 1), "Invoices go out as PDF")
+    at = datetime(2026, 9, 1, 10, tzinfo=UTC)
+    standing = TurnStarted(
+        message="send the invoice", model="openai:gpt-5", profile_version=ProfileVersion("abc")
+    )
+    events = _turn_events(
+        uuid4(), uuid4(), at, standing, TurnCompleted(input_tokens=10, output_tokens=1)
+    )
+
+    result = asyncio.run(
+        build_dispatcher(
+            tmp_path,
+            event_log=historical_event_log(tmp_path, events),
+            facts=graph.fact_ids,
+            live_facts=graph.live_facts,
+        ).dispatch(
+            "stats.get",
+            {"since": (at - timedelta(hours=24)).isoformat()},
+            {Scope.INSTANCE_READ},
+        )
+    )
+
+    assert isinstance(result, StatsGetResult)
+    assert result.recall is not None
+    assert (result.recall.turns, result.recall.turns_recalled, result.recall.facts) == (1, 0, 1)
 
 
 def test_stats_get_counts_recall_week_by_week_against_every_earlier_recall(
