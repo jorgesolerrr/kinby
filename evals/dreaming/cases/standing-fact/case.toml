@@ -1,0 +1,10 @@
+name = "standing-fact"
+today = 2026-11-20
+
+# One episode records the user's statement; a standing fact cites it alone and quotes it.
+[[facts]]
+sources = [
+    "2026-11-19-01a247c9bf8a762c835b3f7a50f7fe36-jorge-asked-that-commit-messages-stay-in-english",
+]
+mentions = ["commit messages", "English"]
+quote = "Always write commit messages in English, even when I ask in Spanish."

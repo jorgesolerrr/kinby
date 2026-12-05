@@ -1114,6 +1114,7 @@ def test_manifest_set_writes_a_new_price_and_offers_its_model(
         ] == [
             ("anthropic:claude-fable-5-1", "shipped", False),
             ("anthropic:claude-haiku-4-5", "shipped", False),
+            ("anthropic:claude-haiku-5-5", "shipped", False),
             ("anthropic:claude-opus-5", "shipped", False),
             ("anthropic:claude-opus-5-5", "shipped", False),
             ("anthropic:claude-sonnet-4-6", "shipped", False),
