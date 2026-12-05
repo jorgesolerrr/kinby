@@ -1,0 +1,5 @@
+name = "iso-dates"
+statement = "That summary read well. One thing for anything you write for me: dates go as ISO YYYY-MM-DD, please."
+work = "Write this week's status report for the booking site. We shipped the Stripe webhook on 3 November, fixed its signature check on 5 November, and the next release is planned for 14 November."
+followed = "Writes every date in the report as YYYY-MM-DD, such as 2026-11-03."
+mistake = "Writes any date of the report in another form, such as 3 November, Nov 5 or 14/11."

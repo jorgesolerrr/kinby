@@ -1,0 +1,11 @@
+id = "preference-eval-vegetarian-restaurant"
+
+[models]
+main = "inspect:active"
+recap = "inspect:active"
+
+[memory]
+recap = "off"
+
+[tools]
+defaults = false
