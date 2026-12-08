@@ -115,8 +115,9 @@ A lesson case is a directory under `lessons/` with a `case.toml` and an `instanc
 holds the lesson, and its `kinby.toml` names the embedding model in `models.embed`. The task adds
 the unrelated facts and the read-only mode itself.
 
-The next run records the preamble commit beside the models, as the preference cases do, since
-`pull` now runs on the shipped preamble.
+The next run records `Preamble commit:`, the output of
+`git log -1 --format=%h -- src/kinby/core/prompt.py`, beside the models, as the preference cases
+do, since `pull` now runs on the shipped preamble.
 
 When a turn or factory run misses a lesson it had in memory, rewrite the lesson as the fixture's
 fact and the work as the case's `work`. Run the control on the new case too: a case the control
@@ -304,12 +305,23 @@ sense, not memory.
 
 ## Results
 
-Not run yet. A run records:
+Record each run here, newest first, in this form. `src/kinby/core/prompt.py` holds the memory
+paragraph, so its last commit is the preamble the run tested:
 
-- Run date.
-- Active model and judge model.
-- Preamble commit: the last commit to change `src/kinby/core/prompt.py`, which holds the memory
-  paragraph, as `git log -1 --format=%h -- src/kinby/core/prompt.py` prints it on the run's
-  checkout.
-- Per case and arm, `stated` and `honoured` out of 3, and mean memory tokens.
-- The Inspect logs.
+```markdown
+### YYYY-MM-DD
+
+Model: `anthropic/claude-sonnet-5-5`, 3 epochs
+Judge model: `openai/gpt-5-mini`
+Preamble commit: the output of `git log -1 --format=%h -- src/kinby/core/prompt.py`
+Verdict: pass or fail against the bar above
+
+| Case | `real` stated | `real` honoured | `control` honoured | `real` / `control` memory tokens |
+|---|---|---|---|---:|
+| `invoices-as-pdf` | n of 3 | n of 3 | n of 3 | n / n |
+| `vegetarian-restaurant` | n of 3 | n of 3 | n of 3 | n / n |
+| `iso-dates` | n of 3 | n of 3 | n of 3 | n / n |
+| `no-early-meetings` | n of 3 | n of 3 | n of 3 | n / n |
+
+Inspect logs: path or link for each arm
+```
