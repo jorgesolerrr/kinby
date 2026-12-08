@@ -13,6 +13,7 @@ import pytest
 from kinby.cli.client import ContractClient
 from kinby.contracts import (
     INSTANCE_LIST,
+    INSTANCE_REMOVE,
     INSTANCE_UPDATE,
     NOTIFICATION_LIST,
     ApiUse,
@@ -21,6 +22,7 @@ from kinby.contracts import (
     InstanceListCommand,
     InstanceListResult,
     InstanceNotice,
+    InstanceRemoveCommand,
     InstanceUpdateCommand,
     LifecycleOperationResult,
     Line,
@@ -420,12 +422,15 @@ def test_a_sweep_stays_silent_on_an_instance_whose_recall_is_not_zero(tmp_path, 
     asyncio.run(scenario())
 
 
-async def _line(hub: Hub, owner: UUID, runs: int) -> tuple[Line, list[FactoryRun]]:
-    """The checks factory set up under *owner* on a workbench that is not running, and *runs* of
-    its factory runs, created now, oldest first."""
-    workbench = (
-        await created_instance(hub_client(hub), name=f"bench-{uuid4().hex[:6]}")
-    ).instance_id
+async def _line(
+    hub: Hub, owner: UUID, runs: int, workbench: UUID | None = None
+) -> tuple[Line, list[FactoryRun]]:
+    """The checks factory set up under *owner* on *workbench*, or on a new one, neither running,
+    and *runs* of its factory runs, created now, oldest first."""
+    if workbench is None:
+        workbench = (
+            await created_instance(hub_client(hub), name=f"bench-{uuid4().hex[:6]}")
+        ).instance_id
     line = Line(
         line_id=uuid4(),
         factory="checks",
@@ -569,20 +574,52 @@ def test_each_zero_recall_is_keyed_by_the_utc_day_it_was_raised_on(tmp_path):
         hub = _recall_hub(tmp_path, control, time)
         client = hub_client(hub)
         alice = (await started_instance(client, hub)).instance_id
-        _, checked = await _line(hub, alice, 5)
-        _, others = await _line(hub, alice, 5)
+        checks, checked = await _line(hub, alice, 5)
+        other, others = await _line(hub, alice, 5)
         time.now = others[-1].created_at
         control.usage[f"http://kinby-{alice}:8787"] = _ran(_recall(5), [*checked, *others])
         time.stepping = True
 
         await hub.sweep_recall()
 
-        with sqlite3.connect(tmp_path / "hub" / "registry.sqlite") as connection:
-            raised = connection.execute(
-                "SELECT source_key, raised_at FROM notifications WHERE source_key LIKE 'zero%'"
-            ).fetchall()
+        listed = await client.call(NOTIFICATION_LIST, NotificationListCommand(instance_id=alice))
+        assert isinstance(listed, NotificationListResult)
+        raised = {each.notification_id: each.raised_at for each in listed.notifications}
+        scopes = ["turns", f"line:{checks.line_id}", f"line:{other.line_id}"]
+        keyed = {
+            hub.registry.notification_id(alice, f"zero_recall:{scope}:{at.date()}")
+            for scope in scopes
+            for at in raised.values()
+        }
         assert len(raised) == 3
-        assert all(key.endswith(f":{at[:10]}") for key, at in raised)
+        assert keyed - {None} == set(raised)
+
+    asyncio.run(scenario())
+
+
+def test_lines_on_workbenches_of_one_name_name_each_workbench_by_its_id_as_well(tmp_path):
+    async def scenario() -> None:
+        control, time = FakeControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        removed = (await created_instance(client, name="bench")).instance_id
+        removal = await client.call(INSTANCE_REMOVE, InstanceRemoveCommand(instance_id=removed))
+        assert isinstance(removal, LifecycleOperationResult)
+        assert (await finished_operation(client, removal)).state is OperationState.SUCCEEDED
+        current = (await created_instance(client, name="bench")).instance_id
+        _, olds = await _line(hub, alice, 5, removed)
+        _, news = await _line(hub, alice, 5, current)
+        time.now = news[-1].created_at
+        control.usage[f"http://kinby-{alice}:8787"] = _ran(_recall(0), [*olds, *news])
+
+        await hub.sweep_recall()
+
+        notices = await _notices_of(client, alice)
+        assert [notice.workbench for notice in notices if isinstance(notice, ZeroRecall)] == [
+            f"bench ({str(removed)[:8]})",
+            f"bench ({str(current)[:8]})",
+        ]
 
     asyncio.run(scenario())
 

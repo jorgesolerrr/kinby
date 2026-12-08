@@ -7,6 +7,7 @@ import fcntl
 import logging
 import re
 import shutil
+from collections import Counter
 from collections.abc import (
     Awaitable,
     Callable,
@@ -3501,13 +3502,15 @@ class Hub:
         now = self._clock()
         since = now - timedelta(hours=24)
         answers = await self._answers(StatsGetCommand(since=since, until=now))
+        every_line = self.registry.lines()
+        workbenches = self._workbench_labels(every_line)
         lines = [
             (
                 line,
-                self._instance_name(line.workbench_id),
+                workbenches[line.line_id],
                 self.registry.runs(None, None, line_id=line.line_id, since=since, until=now),
             )
-            for line in self.registry.lines()
+            for line in every_line
         ]
         recalled = {
             run.run_id
@@ -3545,6 +3548,20 @@ class Hub:
                     page=f"/instances/{instance_id}/stats",
                     raised_at=raised_at,
                 )
+
+    def _workbench_labels(self, lines: Sequence[Line]) -> dict[UUID, str]:
+        """Each line's workbench by name. A removed workbench leaves its name to a new one, so
+        where an owner's lines of one factory share it, each names its workbench's ID as well."""
+        names = {line.line_id: self._instance_name(line.workbench_id) for line in lines}
+        shared = Counter((line.owner_id, line.factory, names[line.line_id]) for line in lines)
+        return {
+            line.line_id: (
+                names[line.line_id]
+                if shared[(line.owner_id, line.factory, names[line.line_id])] == 1
+                else f"{names[line.line_id]} ({str(line.workbench_id)[:8]})"
+            )
+            for line in lines
+        }
 
     async def status(self, command: InstanceStatusCommand) -> InstanceStatusResult:
         record = self._active_instance(command.instance_id)
