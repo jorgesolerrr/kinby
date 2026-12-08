@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import signal
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -34,7 +33,7 @@ from kinby.contracts import (
     UsageSource,
 )
 from kinby.core.session_recalls import session_environment
-from kinby.core.steps import LAUNCH_ENV, kill_leftovers
+from kinby.core.steps import LAUNCH_ENV, stop_process_tree
 from kinby.instance.layout import CLAUDE_DIR
 
 #: The API keys each client bills over its subscription login when both are set.
@@ -162,34 +161,41 @@ async def _run(
     ):
         stdin.write(prompt.encode())
         stdin.seek(0)
-        try:
-            process = await asyncio.create_subprocess_exec(
-                *_command(client, workspace, resume, model, effort),
-                cwd=workspace,
-                env=_environment(client, instance, state_dir, timeout_seconds)
-                | ({} if origin is None else session_environment(origin, attempt))
-                | {LAUNCH_ENV: launch},
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                # Its own process group, so whatever the client starts is killed with it.
-                start_new_session=True,
-            )
-        except OSError as exc:
-            ran = CodingRun(StepEnding.FAILED, f"{client} could not start: {exc}", None, None, None)
-            return ran, ""
         started = monotonic()
         timed_out = False
+        process: asyncio.subprocess.Process | None = None
+        launched = False
         try:
             async with asyncio.timeout_at(deadline):
+                launched = True
+                try:
+                    process = await asyncio.create_subprocess_exec(
+                        *_command(client, workspace, resume, model, effort),
+                        cwd=workspace,
+                        env=_environment(client, instance, state_dir, timeout_seconds)
+                        | ({} if origin is None else session_environment(origin, attempt))
+                        | {LAUNCH_ENV: launch},
+                        stdin=stdin,
+                        stdout=stdout,
+                        stderr=stderr,
+                        # Its own process group, so whatever the client starts is killed with it.
+                        start_new_session=True,
+                    )
+                except OSError as exc:
+                    launched = False
+                    ran = CodingRun(
+                        StepEnding.FAILED, f"{client} could not start: {exc}", None, None, None
+                    )
+                    return ran, ""
+                started = monotonic()
                 await process.wait()
+                if asyncio.get_running_loop().time() >= deadline:
+                    timed_out = True
         except TimeoutError:
             timed_out = True
         finally:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            await process.wait()
-            kill_leftovers(launch)
+            if launched:
+                await stop_process_tree(process, launch)
         duration_ms = round((monotonic() - started) * 1000)
         stdout.seek(0)
         stderr.seek(0)
@@ -205,6 +211,7 @@ async def _run(
     if timed_out:
         reason = f"{client} ran past its {timeout_seconds}-second timeout and was killed."
         return _ended(ran, StepEnding.TIMED_OUT, reason), errors
+    assert process is not None
     if process.returncode == 0:
         return ran, errors
     if process.returncode is not None and process.returncode < 0:

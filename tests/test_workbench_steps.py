@@ -5,12 +5,18 @@ import asyncio
 import json
 import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryFile
+from time import monotonic, sleep
+from typing import IO
 from uuid import UUID, uuid4
 
 import pytest
@@ -396,45 +402,198 @@ def test_a_command_still_running_at_the_steps_timeout_is_killed_and_the_step_tim
     assert not (_run_folder(tmp_path, run_id) / "never").exists()
 
 
+def _sleeper_script(pid_file: str) -> str:
+    """Python snippet that atomically publishes its PID and sleeps until killed."""
+    return (
+        "import os, pathlib, time\n"
+        f"pathlib.Path({pid_file + '.tmp'!r}).write_text(str(os.getpid()))\n"
+        f"os.replace({pid_file + '.tmp'!r}, {pid_file!r})\n"
+        "time.sleep(60)\n"
+    )
+
+
+def _process_ended(pid: int) -> bool:
+    """True once *pid* is gone or a zombie within a bounded wait."""
+    deadline = monotonic() + 5
+    while True:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except FileNotFoundError, ProcessLookupError:
+            return True
+        if stat.rsplit(")", 1)[1].split()[0] == "Z":
+            return True
+        if monotonic() > deadline:
+            return False
+        sleep(0.02)
+
+
 def test_a_timed_out_command_kills_its_descendants_and_keeps_the_output_it_wrote(tmp_path):
     workbench = _workbench(tmp_path, None)
     run_id = uuid4()
+    child = _sleeper_script("child.pid")
+    parent = (
+        "import pathlib, subprocess, sys, time\n"
+        f"proc = subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+        "while not pathlib.Path('child.pid').exists():\n"
+        "    time.sleep(0.01)\n"
+        "print('still running', flush=True)\n"
+        "proc.wait()\n"
+    )
     step = CommandStepRun(
-        run=["sh -c 'echo still running; (sleep 1.2; touch late) & wait'"], timeout_seconds=1
+        run=[f"{shlex.quote(sys.executable)} -c {shlex.quote(parent)}"], timeout_seconds=1
     )
 
-    async def scenario() -> StepResult:
-        result = await asyncio.wait_for(workbench.run(_command(run_id, step, PLAIN)), 10)
-        await asyncio.sleep(1.5)
-        return result
+    result = asyncio.run(asyncio.wait_for(workbench.run(_command(run_id, step, PLAIN)), 10))
+    child_pid = int((_run_folder(tmp_path, run_id) / "child.pid").read_text())
 
-    result = asyncio.run(scenario())
-
-    assert result == StepResult(
-        ending=StepEnding.TIMED_OUT,
-        summary="The commands ran past the step's timeout of 1s.\nstill running",
-    )
-    assert not (_run_folder(tmp_path, run_id) / "late").exists()
+    try:
+        assert result == StepResult(
+            ending=StepEnding.TIMED_OUT,
+            summary="The commands ran past the step's timeout of 1s.\nstill running",
+        )
+        assert _process_ended(child_pid)
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(child_pid, signal.SIGKILL)
 
 
 def test_a_command_step_kills_what_a_command_left_running_outside_its_process_group(tmp_path):
     workbench = _workbench(tmp_path, None)
     run_id = uuid4()
-    spawn = (
-        "import subprocess, sys; "
-        "subprocess.Popen([sys.executable, '-c', "
-        '\'import time; time.sleep(1); open("late", "w").close()\'], '
-        "start_new_session=True)"
+    child = _sleeper_script("child.pid")
+    parent = (
+        "import pathlib, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True)\n"
+        "while not pathlib.Path('child.pid').exists():\n"
+        "    time.sleep(0.01)\n"
     )
-    step = CommandStepRun(run=[f'{sys.executable} -c "{spawn}"'])
+    step = CommandStepRun(run=[f"{shlex.quote(sys.executable)} -c {shlex.quote(parent)}"])
 
-    async def scenario() -> StepResult:
-        result = await asyncio.wait_for(workbench.run(_command(run_id, step, PLAIN)), 5)
-        await asyncio.sleep(1.5)
-        return result
+    result = asyncio.run(asyncio.wait_for(workbench.run(_command(run_id, step, PLAIN)), 10))
+    child_pid = int((_run_folder(tmp_path, run_id) / "child.pid").read_text())
 
-    assert asyncio.run(scenario()).ending is StepEnding.CLEAN
-    assert not (_run_folder(tmp_path, run_id) / "late").exists()
+    try:
+        assert result.ending is StepEnding.CLEAN
+        assert _process_ended(child_pid)
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(child_pid, signal.SIGKILL)
+
+
+def test_a_command_step_skips_output_reads_on_success_and_bounds_reads_on_failure(
+    tmp_path, monkeypatch
+):
+    workbench = _workbench(tmp_path, None)
+    bytes_read: list[int] = []
+
+    class _CountingFile:
+        def __init__(self, inner: IO[bytes]) -> None:
+            self._file = inner
+
+        def read(self, size: int = -1) -> bytes:
+            data = self._file.read(size)
+            bytes_read.append(len(data))
+            return data
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._file, name)
+
+    @contextmanager
+    def counting_temp_file():
+        with TemporaryFile() as inner:
+            yield _CountingFile(inner)
+
+    monkeypatch.setattr("kinby.core.steps.TemporaryFile", counting_temp_file)
+
+    noisy_ok = "import sys; sys.stdout.write('é' * 100_000 + '\\nEND-MARKER\\n')"
+    ok_step = CommandStepRun(run=[f"{shlex.quote(sys.executable)} -c {shlex.quote(noisy_ok)}"])
+    ok_result = asyncio.run(workbench.run(_command(uuid4(), ok_step, PLAIN)))
+    assert ok_result.ending is StepEnding.CLEAN
+    assert bytes_read == []
+
+    noisy_fail = noisy_ok + "; sys.exit(2)"
+    fail_step = CommandStepRun(run=[f"{shlex.quote(sys.executable)} -c {shlex.quote(noisy_fail)}"])
+    fail_result = asyncio.run(workbench.run(_command(uuid4(), fail_step, PLAIN)))
+    assert fail_result.ending is StepEnding.FAILED
+    assert fail_result.summary.endswith("END-MARKER")
+    assert "\ufffd" not in fail_result.summary
+    assert sum(bytes_read) <= 64 * 1024
+
+
+def test_a_clean_command_step_does_not_signal_its_reaped_process_group(tmp_path, monkeypatch):
+    workbench = _workbench(tmp_path, None)
+    signalled: list[int] = []
+    real_killpg = os.killpg
+
+    def record_killpg(pgid: int, sig: int) -> None:
+        signalled.append(pgid)
+        real_killpg(pgid, sig)
+
+    monkeypatch.setattr("kinby.core.steps.os.killpg", record_killpg)
+
+    result = asyncio.run(workbench.run(_command(uuid4(), CommandStepRun(run=["true"]), PLAIN)))
+
+    assert result.ending is StepEnding.CLEAN
+    assert signalled == []
+
+
+def test_a_command_that_crosses_the_deadline_during_launch_times_out(tmp_path, monkeypatch):
+    workbench = _workbench(tmp_path, None)
+    real_create = asyncio.create_subprocess_exec
+
+    async def slow_launch(*args, **kwargs):
+        process = await real_create(*args, **kwargs)
+        await process.wait()
+        # Cross the deadline synchronously so process.wait() returns without yielding to timeout_at.
+        sleep(1.1)
+        return process
+
+    monkeypatch.setattr("kinby.core.steps.asyncio.create_subprocess_exec", slow_launch)
+
+    step = CommandStepRun(run=["true"], timeout_seconds=1)
+    result = asyncio.run(asyncio.wait_for(workbench.run(_command(uuid4(), step, PLAIN)), 10))
+
+    assert result.ending is StepEnding.TIMED_OUT
+
+
+def test_cancelling_a_command_during_startup_still_kills_its_descendants(tmp_path, monkeypatch):
+    workbench = _workbench(tmp_path, None)
+    run_id = uuid4()
+    folder = _run_folder(tmp_path, run_id)
+    child = _sleeper_script("child.pid")
+    started = asyncio.Event()
+
+    async def cancelled_launch(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
+        env = kwargs["env"]
+        cwd = kwargs["cwd"]
+        assert isinstance(env, Mapping)
+        assert isinstance(cwd, Path)
+        subprocess.Popen([sys.executable, "-c", child], cwd=cwd, env=env, start_new_session=True)
+        while not (cwd / "child.pid").exists():
+            await asyncio.sleep(0.01)
+        started.set()
+        await asyncio.sleep(60)
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr("kinby.core.steps.asyncio.create_subprocess_exec", cancelled_launch)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(
+            workbench.run(_command(run_id, CommandStepRun(run=["true"]), PLAIN))
+        )
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    child_pid = int((folder / "child.pid").read_text())
+
+    try:
+        assert _process_ended(child_pid)
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(child_pid, signal.SIGKILL)
 
 
 def test_a_command_that_cannot_start_fails_the_step(tmp_path):
