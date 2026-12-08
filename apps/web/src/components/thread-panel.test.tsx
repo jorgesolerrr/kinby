@@ -233,6 +233,22 @@ describe("a thread's panel", () => {
       expect(window.location.pathname).toBe("/instances/hub-ada/stats")
     })
 
+    it("titles a line's zero recall that names no line by its factory runs", async () => {
+      const { subscription } = openThread({}, undefined, undefined, undefined, [
+        {
+          code: "zero_recall",
+          message: "None of the 5 factory runs recalled a fact.",
+          line_id: "0b8e5f4e-5d0c-4a43-9c8e-0d6f1c7a2b11",
+          work: 5,
+        },
+      ])
+      await act(async () => subscription().subscribed(0))
+
+      expect(
+        within(screen.getByRole("alert")).getByText("Zero recall in factory runs"),
+      ).toBeDefined()
+    })
+
     it("keeps one alert for each failed MCP server, even when two failed alike", async () => {
       const failed = (server: string) => ({
         code: "mcp_server_failed" as const,

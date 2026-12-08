@@ -3527,10 +3527,10 @@ class Hub:
                 )
             )
         }
-        # The day the outbox notifies on, which a sweep that waited past midnight has moved to.
-        day = self._clock().date()
         for instance_id, notices in self._zero_recalls.items():
             for notice in notices:
+                # One read dates both the key and the notification, so midnight cannot fall between.
+                raised_at = self._clock()
                 if notice.line_id is None:
                     scope, title = "turns", _NOTICE_TITLES[notice.code]
                 else:
@@ -3538,11 +3538,12 @@ class Hub:
                     title = f'Zero recall in line "{notice.factory}" on "{notice.workbench}"'
                 self.outbox.notify(
                     instance_id,
-                    f"zero_recall:{scope}:{day}",
+                    f"zero_recall:{scope}:{raised_at.date()}",
                     source="Instance notice",
                     title=title,
                     text=notice.message,
                     page=f"/instances/{instance_id}/stats",
+                    raised_at=raised_at,
                 )
 
     async def status(self, command: InstanceStatusCommand) -> InstanceStatusResult:

@@ -35,7 +35,7 @@ from kinby.contracts import (
     ZeroRecall,
 )
 from kinby.core.stats import stats_summary
-from kinby.hub import ControlEndpoint, Hub
+from kinby.hub import Hub
 from kinby.hub.channels import ChannelNotification
 from tests.test_hub import (
     FakeControl,
@@ -551,36 +551,38 @@ def test_each_line_and_the_owners_turns_notify_apart_once_a_utc_day_until_recall
     asyncio.run(scenario())
 
 
-class _MidnightControl(FakeControl):
-    """Answers its first stats call once the clock has passed the next UTC midnight."""
+class _SteppingTime(FakeTime):
+    """A clock that, once it steps, moves a day on every read."""
 
-    def __init__(self, time: FakeTime) -> None:
-        super().__init__()
-        self.time = time
-        self.crossed = False
+    stepping = False
 
-    async def stats(self, endpoint: ControlEndpoint, command: StatsGetCommand) -> StatsGetResult:
-        if not self.crossed:
-            self.crossed = True
-            self.time.now = _next_midnight(self.time.now)
-        return await super().stats(endpoint, command)
+    def clock(self) -> datetime:
+        now = self.now
+        if self.stepping:
+            self.now += timedelta(days=1)
+        return now
 
 
-def test_a_sweep_that_crosses_utc_midnight_notifies_under_the_day_it_notifies_on(tmp_path):
+def test_each_zero_recall_is_keyed_by_the_utc_day_it_was_raised_on(tmp_path):
     async def scenario() -> None:
-        time = FakeTime()
-        control = _MidnightControl(time)
+        control, time = FakeControl(), _SteppingTime()
         hub = _recall_hub(tmp_path, control, time)
         client = hub_client(hub)
         alice = (await started_instance(client, hub)).instance_id
-        line, runs = await _line(hub, alice, 5)
-        time.now = runs[-1].created_at
-        control.usage[f"http://kinby-{alice}:8787"] = _ran(_recall(0), runs)
+        _, checked = await _line(hub, alice, 5)
+        _, others = await _line(hub, alice, 5)
+        time.now = others[-1].created_at
+        control.usage[f"http://kinby-{alice}:8787"] = _ran(_recall(5), [*checked, *others])
+        time.stepping = True
 
         await hub.sweep_recall()
-        await hub.sweep_recall()
 
-        assert await _notified(client, alice) == [_line_notified(hub, line)]
+        with sqlite3.connect(tmp_path / "hub" / "registry.sqlite") as connection:
+            raised = connection.execute(
+                "SELECT source_key, raised_at FROM notifications WHERE source_key LIKE 'zero%'"
+            ).fetchall()
+        assert len(raised) == 3
+        assert all(key.endswith(f":{at[:10]}") for key, at in raised)
 
     asyncio.run(scenario())
 
