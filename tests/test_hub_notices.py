@@ -1,11 +1,12 @@
 """What an instance's summary tells the user to look at: a kinby revision behind the hub's, an
-environment without the hub route it holds, or own turns that recalled no fact all day."""
+environment without the hub route it holds, or own turns or a line's factory runs that recalled no
+fact all day."""
 
 import asyncio
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -14,16 +15,20 @@ from kinby.contracts import (
     INSTANCE_LIST,
     INSTANCE_UPDATE,
     NOTIFICATION_LIST,
+    ApiUse,
+    FactoryRun,
     HubRouteMissing,
     InstanceListCommand,
     InstanceListResult,
     InstanceNotice,
     InstanceUpdateCommand,
     LifecycleOperationResult,
+    Line,
     NotificationListCommand,
     NotificationListResult,
     OperationState,
     RevisionBehind,
+    RunTokens,
     StatsGetCommand,
     StatsGetResult,
     WorkRecall,
@@ -404,6 +409,163 @@ def test_a_sweep_stays_silent_on_an_instance_whose_recall_is_not_zero(tmp_path, 
         client = hub_client(hub)
         alice = (await started_instance(client, hub)).instance_id
         control.usage[f"http://kinby-{alice}:8787"] = answer
+
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == []
+        assert await _notified(client, alice) == []
+
+    asyncio.run(scenario())
+
+
+async def _line(hub: Hub, owner: UUID, runs: int) -> tuple[Line, list[FactoryRun]]:
+    """The checks factory set up under *owner* on a workbench that is not running, and *runs* of
+    its factory runs, created now, oldest first."""
+    workbench = (
+        await created_instance(hub_client(hub), name=f"bench-{uuid4().hex[:6]}")
+    ).instance_id
+    line = Line(
+        line_id=uuid4(),
+        factory="checks",
+        workbench_id=workbench,
+        owner_id=owner,
+        model=None,
+        usd_per_day=None,
+        intake=None,
+    )
+    hub.registry.add_line(line)
+    made = [
+        hub.registry.open_run(owner, "checks", {"issue": issue}, "test", line.line_id)[0]
+        for issue in range(runs)
+    ]
+    return line, made
+
+
+def _ran(answer: StatsGetResult, runs: list[FactoryRun], *, recalled: int = 0) -> StatsGetResult:
+    """*answer*, holding the tokens of *runs*, the first *recalled* of which recalled a fact."""
+    return answer.model_copy(
+        update={
+            "runs": [
+                RunTokens(
+                    run_id=run.run_id,
+                    api=ApiUse(input_tokens=0, output_tokens=0),
+                    subscriptions=[],
+                    recalled_fact=i < recalled,
+                )
+                for i, run in enumerate(runs)
+            ]
+        }
+    )
+
+
+def _line_zero_recall(hub: Hub, line: Line, runs: int = 5) -> ZeroRecall:
+    record = hub.registry.instance(line.workbench_id)
+    assert record is not None
+    workbench = record.manifest_id
+    return ZeroRecall(
+        message=(
+            f'None of the {runs} factory runs of line "checks" on workbench "{workbench}" in the '
+            "last 24 hours recalled a fact, though memory holds live facts. Stats shows the recall "
+            "share."
+        ),
+        line_id=line.line_id,
+        work=runs,
+    )
+
+
+def test_a_line_whose_runs_recalled_no_fact_raises_a_notice_though_its_owners_turns_did(tmp_path):
+    async def scenario() -> None:
+        control, time = FakeControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        line, runs = await _line(hub, alice, 5)
+        time.now = runs[0].created_at
+        control.usage[f"http://kinby-{alice}:8787"] = _ran(_recall(5, recalled=1), runs)
+
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == [_line_zero_recall(hub, line)]
+        assert await _notified(client, alice) == [
+            ("Zero recall in factory runs", f"{PUBLIC_URL}/instances/{alice}/stats")
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_each_line_and_the_owners_turns_notify_apart_once_a_utc_day_until_recall_resumes(tmp_path):
+    async def scenario() -> None:
+        control, time = FakeControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        checks, checked = await _line(hub, alice, 5)
+        other, others = await _line(hub, alice, 6)
+        time.now = checked[0].created_at
+        address = f"http://kinby-{alice}:8787"
+        control.usage[address] = _ran(_recall(5), [*checked, *others])
+        turns = ("Zero recall", f"{PUBLIC_URL}/instances/{alice}/stats")
+        runs = ("Zero recall in factory runs", f"{PUBLIC_URL}/instances/{alice}/stats")
+
+        await hub.sweep_recall()
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == [
+            ZERO_RECALL,
+            _line_zero_recall(hub, checks),
+            _line_zero_recall(hub, other, 6),
+        ]
+        assert sorted(await _notified(client, alice)) == [turns, runs, runs]
+
+        time.now += timedelta(days=1)
+        await hub.sweep_recall()
+
+        assert sorted(await _notified(client, alice)) == [turns, turns, runs, runs, runs, runs]
+
+        control.usage[address] = _ran(_recall(5), [*others, *checked], recalled=1)
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == [ZERO_RECALL, _line_zero_recall(hub, checks)]
+
+    asyncio.run(scenario())
+
+
+def test_a_line_notice_clears_once_its_runs_in_the_last_24_hours_drop_below_5(tmp_path):
+    async def scenario() -> None:
+        control, time = FakeControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        line, runs = await _line(hub, alice, 5)
+        time.now = runs[0].created_at
+        control.usage[f"http://kinby-{alice}:8787"] = _ran(_recall(0), runs)
+        await hub.sweep_recall()
+        assert await _notices_of(client, alice) == [_line_zero_recall(hub, line)]
+
+        time.now += timedelta(hours=24, microseconds=1)
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("runs", "recalled", "facts"),
+    [(4, 0, 2), (5, 1, 2), (5, 0, 0)],
+    ids=["fewer than 5 runs", "a run recalled a fact", "no live fact"],
+)
+def test_a_sweep_stays_silent_on_a_line_whose_recall_is_not_zero(tmp_path, runs, recalled, facts):
+    async def scenario() -> None:
+        control, time = FakeControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        _, made = await _line(hub, alice, runs)
+        time.now = made[0].created_at
+        control.usage[f"http://kinby-{alice}:8787"] = _ran(
+            _recall(0, facts=facts), made, recalled=recalled
+        )
 
         await hub.sweep_recall()
 
