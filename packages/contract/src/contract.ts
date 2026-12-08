@@ -4427,6 +4427,7 @@ export interface TurnCompleted {
   cache_read_tokens?: number;
   cost?: number | null;
   input_tokens: number;
+  intake?: boolean;
   outcome?: CompletionOutcome;
   output_tokens: number;
   snapshot?: string | null;

@@ -22,15 +22,19 @@ from kinby.contracts import (
     GateOutcome,
     MemoryRecapped,
     PermissionMode,
+    RoutineListCommand,
     RoutineName,
     RoutineOrigin,
+    RoutinePayload,
     RoutineRunCommand,
     RoutineTrigger,
+    Scope,
     SignalReceived,
     ThreadApprovalRespondCommand,
     ToolCall,
     ToolGated,
     ToolResult,
+    TreeId,
     TurnCompleted,
     TurnFailed,
     TurnStarted,
@@ -50,7 +54,7 @@ from kinby.core.errors import BudgetExceeded, ModelUnpriced
 from kinby.core.events import EventLog
 from kinby.core.pricing import price_map
 from kinby.core.scheduler import Delivery, SchedulerConfig
-from kinby.core.snapshots import SnapshotStore
+from kinby.core.snapshots import SnapshotBoundary, SnapshotRef, SnapshotStore
 from kinby.core.threads import ThreadStore
 from kinby.core.turn_metrics import turn_metrics
 from kinby.core.turn_runner import ChatModel, LangGraphRunner
@@ -59,9 +63,11 @@ from kinby.core.usage import TimeRange, usage_totals
 from kinby.instance import Budgets, Instance, load_instance
 from kinby.memory import GraphStore, MemoryDelivery, RecapWriter
 from kinby.memory.recap import RecapModel
+from kinby.plugins import intake
 from kinby.plugins.browser import BrowserService
+from kinby.plugins.hub import HUB_SCOPES_VARIABLE, HUB_URL_VARIABLE
 from kinby.plugins.routines import SharedCodeStep, SignalAuth, load_routines
-from tests.helpers import every_event, turn_config_stub
+from tests.helpers import FakeSnapshotStore, every_event, turn_config_stub
 
 
 def instance_at(path: Path) -> Instance:
@@ -1446,3 +1452,177 @@ def test_missing_shared_code_step_fails_as_not_found(tmp_path: Path) -> None:
     assert isinstance(failed, TurnFailed)
     assert failed.code is ErrorCode.NOT_FOUND
     assert 'Code step tool "missing"' in failed.message
+
+
+@pytest.mark.parametrize("signalled", [False, True])
+def test_built_in_intake_completion_resets_failure_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signalled: bool
+) -> None:
+    async def scenario() -> None:
+        monkeypatch.setenv(HUB_URL_VARIABLE, "http://hub.test")
+        monkeypatch.setenv(HUB_SCOPES_VARIABLE, Scope.LINE_INTAKE.value)
+        frontmatter = "description: Intake\nmode: full-access\nrun: run_line_intake"
+        if signalled:
+            monkeypatch.setenv("SIGNAL_SECRET", "secret")
+            frontmatter += "\nsignal:\n  secret: SIGNAL_SECRET"
+        instance = instance_at(tmp_path)
+        routine_file(instance, frontmatter)
+        should_fail = True
+
+        async def fake_call_hub(method: str, payload: dict[str, object], action: str) -> object:
+            if should_fail:
+                raise RuntimeError("workbench restarting")
+            return {"runs": []}
+
+        monkeypatch.setattr(intake, "call_hub", fake_call_hub)
+        model = RoutineModel()
+        dispatcher, log = signal_runtime(instance, model)
+        payload = RoutinePayload(body="opened", content_type="text/plain") if signalled else None
+
+        accepted = await dispatcher.scheduler.run(
+            RoutineRunCommand(name=RoutineName("news"), payload=payload)
+        )
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+        listed = await dispatcher.scheduler.list(RoutineListCommand())
+        assert listed.routines[0].failure_count == 1
+
+        should_fail = False
+        accepted = await dispatcher.scheduler.run(
+            RoutineRunCommand(name=RoutineName("news"), payload=payload)
+        )
+        await dispatcher.scheduler.tick()
+        await dispatcher.scheduler.drain()
+
+        completed = next(
+            event.payload
+            for event in log.thread_events(accepted.thread_id)
+            if isinstance(event.payload, TurnCompleted)
+        )
+        assert completed.outcome is CompletionOutcome.NO_WORK
+        assert completed.intake is True
+        assert model.messages == []
+        listed = await dispatcher.scheduler.list(RoutineListCommand())
+        assert listed.routines[0].failure_count == 0
+
+    asyncio.run(scenario())
+
+
+def test_shared_tool_named_run_line_intake_does_not_reset_failure_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        monkeypatch.delenv(HUB_URL_VARIABLE, raising=False)
+        monkeypatch.delenv(HUB_SCOPES_VARIABLE, raising=False)
+        instance = instance_at(tmp_path)
+        routine_file(instance, "description: Custom\nrun: run_line_intake")
+        marker = tmp_path / "fail-once"
+        marker.touch()
+        tools = instance.path / "tools"
+        tools.mkdir()
+        (tools / "run_line_intake.py").write_text(
+            f'''from pathlib import Path
+from kinby.plugins import tool
+@tool(write=False)
+def run_line_intake() -> None:
+    """Ordinary shared tool with the same name."""
+    marker = Path({str(marker)!r})
+    if marker.exists():
+        marker.unlink()
+        raise RuntimeError("transient error")
+    return None
+'''
+        )
+        model = RoutineModel()
+        dispatcher, log = signal_runtime(instance, model)
+
+        await dispatcher.scheduler.run(RoutineRunCommand(name=RoutineName("news")))
+        await dispatcher.scheduler.drain()
+        assert (await dispatcher.scheduler.list(RoutineListCommand())).routines[
+            0
+        ].failure_count == 1
+
+        accepted = await dispatcher.scheduler.run(RoutineRunCommand(name=RoutineName("news")))
+        await dispatcher.scheduler.drain()
+
+        completed = next(
+            event.payload
+            for event in log.thread_events(accepted.thread_id)
+            if isinstance(event.payload, TurnCompleted)
+        )
+        assert completed.outcome is CompletionOutcome.NO_WORK
+        assert completed.intake is False
+        assert model.messages == []
+        assert (await dispatcher.scheduler.list(RoutineListCommand())).routines[
+            0
+        ].failure_count == 1
+
+    asyncio.run(scenario())
+
+
+def test_routine_edited_from_intake_before_execution_does_not_reset_failure_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        monkeypatch.setenv(HUB_URL_VARIABLE, "http://hub.test")
+        monkeypatch.setenv(HUB_SCOPES_VARIABLE, Scope.LINE_INTAKE.value)
+        instance = instance_at(tmp_path)
+        routine_path = routine_file(
+            instance, "description: Intake\nmode: full-access\nrun: run_line_intake"
+        )
+        tools = instance.path / "tools"
+        tools.mkdir()
+        (tools / "ordinary_check.py").write_text(
+            '''from kinby.plugins import tool
+@tool(write=False)
+def ordinary_check() -> None:
+    """Ordinary check that finds no work."""
+    return None
+'''
+        )
+
+        async def failing_hub(method: str, payload: dict[str, object], action: str) -> object:
+            raise RuntimeError("workbench restarting")
+
+        monkeypatch.setattr(intake, "call_hub", failing_hub)
+
+        rewrite_on_next_before = False
+
+        class RewritingSnapshots(FakeSnapshotStore):
+            async def capture(self, ref: SnapshotRef) -> TreeId:
+                nonlocal rewrite_on_next_before
+                if rewrite_on_next_before and ref.endswith(f"/{SnapshotBoundary.BEFORE.value}"):
+                    rewrite_on_next_before = False
+                    routine_path.write_text(
+                        routine_path.read_text().replace(
+                            "run: run_line_intake", "run: ordinary_check"
+                        )
+                    )
+                return await super().capture(ref)
+
+        model = RoutineModel()
+        dispatcher, log = signal_runtime(instance, model, snapshots=RewritingSnapshots())
+
+        await dispatcher.scheduler.run(RoutineRunCommand(name=RoutineName("news")))
+        await dispatcher.scheduler.drain()
+        assert (await dispatcher.scheduler.list(RoutineListCommand())).routines[
+            0
+        ].failure_count == 1
+
+        rewrite_on_next_before = True
+        accepted = await dispatcher.scheduler.run(RoutineRunCommand(name=RoutineName("news")))
+        await dispatcher.scheduler.drain()
+
+        completed = next(
+            event.payload
+            for event in log.thread_events(accepted.thread_id)
+            if isinstance(event.payload, TurnCompleted)
+        )
+        assert completed.outcome is CompletionOutcome.NO_WORK
+        assert completed.intake is False
+        assert model.messages == []
+        assert (await dispatcher.scheduler.list(RoutineListCommand())).routines[
+            0
+        ].failure_count == 1
+
+    asyncio.run(scenario())

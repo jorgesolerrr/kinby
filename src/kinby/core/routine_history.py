@@ -141,9 +141,10 @@ def routine_history(events: Iterable[Event]) -> RoutineHistories:
                     run.first_line = ""
                 case ApprovalRequested():
                     run.outcome = RoutineRunOutcome.PARKED
-                case TurnCompleted(outcome=outcome):
+                case TurnCompleted(outcome=outcome, intake=intake):
                     run.outcome = RoutineRunOutcome(outcome.value)
-                    if outcome is CompletionOutcome.WORK:
+                    # A line's intake runs no model, so its every completed firing did all its work.
+                    if outcome is CompletionOutcome.WORK or intake:
                         history.failure_count = 0
                         history.disable_notice = None
                         failures = {key: f for key, f in failures.items() if f.name != name}

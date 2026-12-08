@@ -165,6 +165,8 @@ class TurnOutcome:
     outcome: CompletionOutcome = CompletionOutcome.WORK
     #: The price of the turn's model, None when it has none.
     price: ModelPrice | None = None
+    #: Whether the built-in line intake tool completed this turn.
+    intake: bool = False
 
 
 @dataclass(frozen=True)
@@ -1123,6 +1125,7 @@ class Turns:
             await emit(
                 TurnCompleted(
                     outcome=outcome.outcome,
+                    intake=outcome.intake,
                     snapshot=await self._capture(
                         turn.thread_id,
                         turn.turn_id,

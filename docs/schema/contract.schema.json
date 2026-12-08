@@ -13315,6 +13315,10 @@
         "input_tokens": {
           "type": "integer"
         },
+        "intake": {
+          "default": false,
+          "type": "boolean"
+        },
         "outcome": {
           "$ref": "#/$defs/CompletionOutcome"
         },

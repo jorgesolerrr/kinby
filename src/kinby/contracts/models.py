@@ -496,6 +496,8 @@ class CompletionOutcome(StrEnum):
 class TurnCompleted(TokenTotals):
     type: Literal[EventType.TURN_COMPLETED] = EventType.TURN_COMPLETED
     outcome: CompletionOutcome = CompletionOutcome.WORK
+    #: Whether the built-in line intake tool completed this turn.
+    intake: bool = False
     snapshot: TreeId | None = None
     #: What the turn's own model calls cost at its model's price, or None when it has no price.
     cost: float | None = None
