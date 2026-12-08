@@ -1015,6 +1015,9 @@ class Hub:
             self._clock = clock
             #: The zero-recall notice of each running instance the last recall sweep found one on.
             self._zero_recalls: dict[UUID, ZeroRecall] = {}
+            #: The recall sweep, which runs for as long as the hub does, unlike the work in
+            #: `_tasks`, which ends.
+            self._recall_sweep: asyncio.Task[None] | None = None
             self.runs = FactoryRuns(
                 self.registry,
                 self.factories,
@@ -3355,7 +3358,8 @@ class Hub:
         self.outbox.resume()
         self.replies.resume()
         await self._raise_notices()
-        self._schedule(self._sweep_recall_hourly())
+        if self._recall_sweep is None:
+            self._recall_sweep = asyncio.create_task(self._sweep_recall_hourly())
         if not self._home_lost(recovery):
             return recovery
         return replace(recovery, home=self._create_home())
