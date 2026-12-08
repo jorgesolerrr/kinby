@@ -396,6 +396,47 @@ def test_a_command_still_running_at_the_steps_timeout_is_killed_and_the_step_tim
     assert not (_run_folder(tmp_path, run_id) / "never").exists()
 
 
+def test_a_timed_out_command_kills_its_descendants_and_keeps_the_output_it_wrote(tmp_path):
+    workbench = _workbench(tmp_path, None)
+    run_id = uuid4()
+    step = CommandStepRun(
+        run=["sh -c 'echo still running; (sleep 1.2; touch late) & wait'"], timeout_seconds=1
+    )
+
+    async def scenario() -> StepResult:
+        result = await asyncio.wait_for(workbench.run(_command(run_id, step, PLAIN)), 10)
+        await asyncio.sleep(1.5)
+        return result
+
+    result = asyncio.run(scenario())
+
+    assert result == StepResult(
+        ending=StepEnding.TIMED_OUT,
+        summary="The commands ran past the step's timeout of 1s.\nstill running",
+    )
+    assert not (_run_folder(tmp_path, run_id) / "late").exists()
+
+
+def test_a_command_step_kills_what_a_command_left_running_outside_its_process_group(tmp_path):
+    workbench = _workbench(tmp_path, None)
+    run_id = uuid4()
+    spawn = (
+        "import subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', "
+        '\'import time; time.sleep(1); open("late", "w").close()\'], '
+        "start_new_session=True)"
+    )
+    step = CommandStepRun(run=[f'{sys.executable} -c "{spawn}"'])
+
+    async def scenario() -> StepResult:
+        result = await asyncio.wait_for(workbench.run(_command(run_id, step, PLAIN)), 5)
+        await asyncio.sleep(1.5)
+        return result
+
+    assert asyncio.run(scenario()).ending is StepEnding.CLEAN
+    assert not (_run_folder(tmp_path, run_id) / "late").exists()
+
+
 def test_a_command_that_cannot_start_fails_the_step(tmp_path):
     workbench = _workbench(tmp_path, None)
     step = CommandStepRun(run=["kinby-no-such-command --help"])

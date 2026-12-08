@@ -34,6 +34,7 @@ from kinby.contracts import (
     UsageSource,
 )
 from kinby.core.session_recalls import session_environment
+from kinby.core.steps import LAUNCH_ENV, kill_leftovers
 from kinby.instance.layout import CLAUDE_DIR
 
 #: The API keys each client bills over its subscription login when both are set.
@@ -55,8 +56,6 @@ _RESULT_USAGE = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCr
 #: "at Sep 26th, 2026 3:05 PM."
 _CODEX_RETRY = re.compile(r"try again at ([^.]+)\.")
 _ORDINAL_DAY = re.compile(r"(\d+)(?:st|nd|rd|th),")
-#: Names one run of a client in the environment of every process it starts.
-_LAUNCH = "KINBY_CLIENT_LAUNCH"
 #: How long a coding client runs when nothing names its timeout.
 CLIENT_TIMEOUT_SECONDS = 60 * 60
 
@@ -169,7 +168,7 @@ async def _run(
                 cwd=workspace,
                 env=_environment(client, instance, state_dir, timeout_seconds)
                 | ({} if origin is None else session_environment(origin, attempt))
-                | {_LAUNCH: launch},
+                | {LAUNCH_ENV: launch},
                 stdin=stdin,
                 stdout=stdout,
                 stderr=stderr,
@@ -190,7 +189,7 @@ async def _run(
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             await process.wait()
-            _kill_leftovers(launch)
+            kill_leftovers(launch)
         duration_ms = round((monotonic() - started) * 1000)
         stdout.seek(0)
         stderr.seek(0)
@@ -214,20 +213,6 @@ async def _run(
     tail = errors.strip()[-_ERROR_TAIL:]
     reason = f"{client} exited with code {process.returncode}.\n{tail}".strip()
     return _ended(ran, StepEnding.FAILED, reason), errors
-
-
-def _kill_leftovers(launch: str) -> None:
-    """Kill every process the client's run *launch* started that is still running.
-
-    Claude starts each shell command in a process group of its own, and a server a command starts
-    can outlive it, so killing the client's group misses both. Each still carries the launch in
-    its environment. Only Linux has /proc to find them in.
-    """
-    marker = f"{_LAUNCH}={launch}".encode()
-    for environ in Path("/proc").glob("[0-9]*/environ"):
-        with suppress(OSError):
-            if marker in environ.read_bytes().split(b"\0"):
-                os.kill(int(environ.parent.name), signal.SIGKILL)
 
 
 def signed_in_clients(state_dir: Path) -> tuple[CodingClient, ...]:

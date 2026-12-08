@@ -4,9 +4,14 @@ the bound on a step's result."""
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
+import signal
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
+from tempfile import TemporaryFile
+from uuid import uuid4
 
 from pydantic import JsonValue
 
@@ -23,12 +28,28 @@ from kinby.plugins.errors import exception_message
 from kinby.plugins.hooks import Hook, HookResult, StepEnd
 from kinby.plugins.tools import Tool
 
-#: How much of a failed command's output its step's summary keeps, from the end.
+#: Names one subprocess launch of a step in the environment of every process it starts.
+LAUNCH_ENV = "KINBY_LAUNCH"
+#: How much of a failed or timed-out command's output its step's summary keeps, from the end.
 _OUTPUT_TAIL = 2_000
 #: The longest summary a step result keeps.
 _SUMMARY_CHARACTERS = 16_000
 #: The largest step result a workbench sends, serialized. Far under the hub's frame limit.
 _RESULT_BYTES = 1024 * 1024
+
+
+def kill_leftovers(launch: str) -> None:
+    """Kill every process *launch* started that is still running.
+
+    A command or coding client can start children in process groups of their own, and a server it
+    starts can outlive it, so killing its group misses both. Each still carries the launch in its
+    environment. Only Linux has /proc to find them in.
+    """
+    marker = f"{LAUNCH_ENV}={launch}".encode()
+    for environ in Path("/proc").glob("[0-9]*/environ"):
+        with suppress(OSError):
+            if marker in environ.read_bytes().split(b"\0"):
+                os.kill(int(environ.parent.name), signal.SIGKILL)
 
 
 def last_message(events: Sequence[Event]) -> str:
@@ -48,19 +69,21 @@ async def run_commands(
 ) -> StepResult:
     """Run each command in *workspace* without a shell. The first that exits non-zero fails.
 
-    A command still running when *timeout_seconds* pass is killed, and the step times out.
+    A command still running when *timeout_seconds* pass is killed with its process tree, and the
+    step times out.
     """
-    try:
-        async with asyncio.timeout(timeout_seconds):
-            for command in commands:
-                failed = await _run_command(command, workspace)
-                if failed is not None:
-                    return failed
-    except TimeoutError:
-        return StepResult(
-            ending=StepEnding.TIMED_OUT,
-            summary=f"The commands ran past the step's timeout of {timeout_seconds}s.",
-        )
+    deadline = (
+        None if timeout_seconds is None else asyncio.get_running_loop().time() + timeout_seconds
+    )
+    for command in commands:
+        if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+            return StepResult(
+                ending=StepEnding.TIMED_OUT,
+                summary=f"The commands ran past the step's timeout of {timeout_seconds}s.",
+            )
+        ended = await _run_command(command, workspace, deadline, timeout_seconds)
+        if ended is not None:
+            return ended
     return StepResult(ending=StepEnding.CLEAN, summary="Every command exited with code 0.")
 
 
@@ -161,25 +184,49 @@ def step_failed(reason: str, ended: StepResult | None = None) -> StepResult:
     )
 
 
-async def _run_command(command: str, workspace: Path) -> StepResult | None:
-    """Run one command to its end, and return the failed step result unless it exits with 0."""
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *shlex.split(command),
-            cwd=workspace,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
+async def _run_command(
+    command: str, workspace: Path, deadline: float | None, timeout_seconds: int | None
+) -> StepResult | None:
+    """Run one command to its end, and return its step result unless it exits with 0."""
+    launch = uuid4().hex
+    # A file rather than a pipe: a background child can hold a pipe open after the command exits,
+    # and what a timed-out command wrote survives the kill.
+    with TemporaryFile() as output:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *shlex.split(command),
+                cwd=workspace,
+                env=os.environ | {LAUNCH_ENV: launch},
+                stdout=output,
+                stderr=asyncio.subprocess.STDOUT,
+                # Its own process group, so whatever the command starts is killed with it.
+                start_new_session=True,
+            )
+        except (OSError, ValueError) as exc:
+            return StepResult(
+                ending=StepEnding.FAILED, summary=f'"{command}" could not start: {exc}'
+            )
+        timed_out = False
+        try:
+            async with asyncio.timeout_at(deadline):
+                await process.wait()
+        except TimeoutError:
+            timed_out = True
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            await process.wait()
+            kill_leftovers(launch)
+        output.seek(0)
+        tail = output.read().decode(errors="replace").strip()[-_OUTPUT_TAIL:]
+    if timed_out:
+        return StepResult(
+            ending=StepEnding.TIMED_OUT,
+            summary=(
+                f"The commands ran past the step's timeout of {timeout_seconds}s.\n{tail}".strip()
+            ),
         )
-    except (OSError, ValueError) as exc:
-        return StepResult(ending=StepEnding.FAILED, summary=f'"{command}" could not start: {exc}')
-    try:
-        output, _ = await process.communicate()
-    except asyncio.CancelledError:
-        process.kill()
-        await process.wait()
-        raise
     if process.returncode != 0:
-        tail = output.decode(errors="replace").strip()[-_OUTPUT_TAIL:]
         return StepResult(
             ending=StepEnding.FAILED,
             summary=f'"{command}" exited with code {process.returncode}.\n{tail}'.strip(),
