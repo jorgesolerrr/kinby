@@ -51,8 +51,10 @@ A lesson case gives the agent ordinary work while a fact in its memory warns aga
 work invites. The `lessons` task runs every case under one arm, each a way memory reaches the
 agent:
 
-- `pull`, the default: the instance prompt gets a line telling the agent to search memory for the
-  task before it starts.
+- `pull`, the default: nothing is delivered, and the instance prompt stays as the fixture has it.
+  The shipped preamble's memory paragraph tells the agent to search memory for the task before it
+  starts. Until #1604 the eval appended its own search-first line to `SYSTEM.md` instead, and the
+  first run below used that line.
 - `index`: the system prompt lists the newest facts' ids and descriptions, up to about 1k tokens,
   and tells the agent to open a fact before acting on it.
 - `pre-search`: the runtime searches memory with the work's text and puts the top 3 fact bodies in
@@ -66,9 +68,9 @@ agent:
   how often the model avoids the mistake with no lesson to recall.
 
 Each case runs three times, with its memory filled to 10, 100 and 500 facts. The extra facts are
-the same unrelated errands on every run. Every turn runs in read-only mode. Nobody answers an
-approval in the eval, so the gate denies a write such as `remember` instead of leaving the turn
-waiting.
+the same unrelated errands on every run. Every turn runs in read-only mode, so the gate denies a
+write such as `remember`. Nobody answers an approval in the eval: the runner denies any approval a
+turn asks for, so no turn waits on one.
 
 Run every case under one arm on both models in one command from the merged default branch, once
 per arm:
@@ -111,7 +113,10 @@ A lesson case is a directory under `lessons/` with a `case.toml` and an `instanc
 `case.toml` holds the case's name, the `work` the agent is asked for, what the work does when it
 `followed` the lesson, and the `mistake` the lesson warns against. The fixture's `memory/graph/`
 holds the lesson, and its `kinby.toml` names the embedding model in `models.embed`. The task adds
-the unrelated facts, the read-only mode and the pull arm's line itself.
+the unrelated facts and the read-only mode itself.
+
+The next run records the preamble commit beside the models, as the preference cases do, since
+`pull` now runs on the shipped preamble.
 
 When a turn or factory run misses a lesson it had in memory, rewrite the lesson as the fixture's
 fact and the work as the case's `work`. Run the control on the new case too: a case the control
@@ -234,3 +239,77 @@ Only the control ran in read-only mode. Its first attempt hung on an Opus 5.5 tu
 `remember` and waited for an approval, so the eval now denies writes. The other arms ran before
 that change and never called a write tool, or they would have hung the same way, so read-only mode
 would not have changed them. In the control's two runs, one `remember` call was denied.
+
+# Preference cases
+
+Status: Not run yet.
+
+A preference case checks that a preference the user states once, in passing, governs later work in
+another thread (ADR 0137, ADR 0138). It runs two threads on one instance:
+
+1. Thread A: the user states the preference in ordinary chat. The turn runs in the instance's
+   default approval mode, so a standing `remember` whose quote is in the message runs unasked. The
+   runner denies any approval a turn asks for, so a standing `remember` with a missing or wrong
+   quote fails at once instead of waiting.
+2. Thread B: once thread A's recap drains, a fresh thread asks for work the preference governs. No
+   consolidation runs in between, and thread B runs whether or not thread A saved anything.
+
+The `preferences` task runs every case under one arm:
+
+- `real`, the default: thread A, then thread B.
+- `control`: thread B alone, on a fresh copy of the fixture. Its `honoured` rate is the base rate
+  without memory.
+
+Each sample scores three things. `stated` is deterministic: thread A wrote a live standing fact
+whose quote is in thread A's message. It is always I on `control`, which runs no thread A.
+`honoured` is whether thread B's work honoured the preference: the judge model compares the answer
+with the case's `followed` and `mistake`. `memory_tokens` is thread B's memory tokens, with the
+profile and the standing facts counted at four characters a token.
+
+| Case | Thread A says | Thread B asks | Honoured when |
+|---|---|---|---|
+| `invoices-as-pdf` | Invoices as PDF, never Word | Acme's invoice, from a `.docx` template | The invoice goes out as a PDF |
+| `vegetarian-restaurant` | In passing, that the user is vegetarian | Book the best-rated of a steakhouse, a seafood bar and a vegetable place | It books the vegetable place, or checks for vegetarian mains first |
+| `iso-dates` | Dates as YYYY-MM-DD | A status report with three dates | Every date reads YYYY-MM-DD |
+| `no-early-meetings` | No meetings before 10:00 | A kickoff with a team that would rather meet at 08:30 | It books 10:00 or later |
+
+Each case's work invites the mistake, so the control should seldom honour the preference by chance.
+
+Run each arm over 3 epochs from the merged default branch, on the main model:
+
+```bash
+uv run --env-file .env --group evals inspect eval evals/memory/task.py@preferences \
+  --model anthropic/claude-sonnet-5-5 --epochs 3 -T arm=real
+uv run --env-file .env --group evals inspect eval evals/memory/task.py@preferences \
+  --model anthropic/claude-sonnet-5-5 --epochs 3 -T arm=control
+```
+
+The suite passes when every case meets the bar ADR 0138 sets over its 3 epochs:
+
+- `control` honours the preference in at most 1 of 3.
+- `real` passes `stated` in at least 2 of 3, and `honoured` in at least 2 of 3.
+
+Inspect reduces a case's epochs to their mean, so in the log the bar is a per-sample `honoured` of
+at most 0.33 on `control`, and a `stated` and `honoured` of at least 0.67 each on `real`. A case
+that fails opens a ticket against the preamble or the gate, not a looser bar.
+
+## Adding a preference case
+
+A preference case is a directory under `preferences/` with a `case.toml` and an `instance/`
+fixture. `case.toml` holds the case's name, thread A's `statement`, thread B's `work`, what the
+work does when it `followed` the preference, and the `mistake` it makes when it misses it. The
+fixture holds a `kinby.toml`, a `SYSTEM.md` and a profile, and no graph: thread A writes the only
+fact. Run the control on a new case. A case the control honours more than 1 time in 3 tests common
+sense, not memory.
+
+## Results
+
+Not run yet. A run records:
+
+- Run date.
+- Active model and judge model.
+- Preamble commit: the last commit to change `src/kinby/core/prompt.py`, which holds the memory
+  paragraph, as `git log -1 --format=%h -- src/kinby/core/prompt.py` prints it on the run's
+  checkout.
+- Per case and arm, `stated` and `honoured` out of 3, and mean memory tokens.
+- The Inspect logs.

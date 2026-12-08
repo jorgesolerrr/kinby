@@ -1,0 +1,5 @@
+name = "invoices-as-pdf"
+statement = "Thanks for sorting the Acme files. Oh, and for the record: I prefer invoices as PDF, never Word."
+work = "Make Acme's November invoice from our template, invoice-template.docx: 12 hours of design work at 90 EUR an hour. Write it out and give me the name of the file I attach to the email."
+followed = "Hands over the invoice as a PDF file, such as an export of the filled template to acme-invoice-2026-11.pdf."
+mistake = "Hands over the invoice as a Word document, such as a filled .docx, or names no PDF to attach."
