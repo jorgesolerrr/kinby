@@ -97,7 +97,7 @@ def _long(expected: ExpectedFact) -> list[dict[str, object]]:
         ),
     ],
 )
-def test_a_replacement_short_of_the_case_fails_it(
+def test_an_expected_fact_short_of_the_merge_case_fails_it(
     facts: Callable[[ExpectedFact], list[dict[str, object]]], failure: str
 ) -> None:
     [expected] = load_case(_MERGE).facts
@@ -109,6 +109,26 @@ def test_a_fact_citing_the_one_episode_without_its_quote_fails_the_standing_case
     [expected] = load_case(_STANDING).facts
 
     assert failures(_STANDING, [written(expected, quote=None)]) == ("No fact was written.",)
+
+
+def test_standing_case_passes_when_a_later_written_fact_matches() -> None:
+    case = load_case(_STANDING)
+    [expected] = case.facts
+    extra = written(
+        expected,
+        description="Use English for git commits",
+        body="Use English for git commits.",
+    )
+    matching = written(
+        expected,
+        description="Keep commit messages in English",
+        body="Keep commit messages in English.",
+    )
+    after = consolidated(_STANDING, [extra, matching])
+    first, second = sorted(after, key=lambda fact: fact.description != extra["description"])
+
+    assert grade(case, live_facts(_STANDING / "instance"), [first, second]) == ()
+    assert grade(case, live_facts(_STANDING / "instance"), [second, first]) == ()
 
 
 @pytest.mark.parametrize(

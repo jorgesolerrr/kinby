@@ -32,7 +32,8 @@ A case is a directory under `cases/` with a `case.toml` and an `instance/` fixtu
 holds the case's name, the `today` consolidation runs on, and the `facts` it expects: for each,
 the facts it supersedes, the episodes it cites, the terms it mentions, and for a standing fact the
 `quote` of the statement its episode records. The fixture's `memory/graph/` holds the episodes
-and facts, and `.state/events.jsonl` covers the episodes earlier consolidations reviewed. The task writes the stage's routine itself, so a fixture holds none.
+and facts, and `.state/events.jsonl` covers the episodes earlier consolidations reviewed. The task
+writes the stage's routine itself, so a fixture holds none.
 
 `tests/test_dreaming_eval.py` runs each case with a scripted model that writes the expected
 facts, so a fixture the stage would refuse fails there, without a live model.

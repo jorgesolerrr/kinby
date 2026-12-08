@@ -74,6 +74,28 @@ async def consolidate(case_path: Path, model_factory: ModelFactory) -> tuple[Fac
         return live_facts(instance_path)
 
 
+def _fact_failures(expected: ExpectedFact, fact: Fact) -> list[str]:
+    found = [
+        f'"{fact.description}" does not cite "{source}".'
+        for source in expected.sources
+        if source not in fact.sources
+    ]
+    if expected.quote is not None:
+        if not fact.standing:
+            found.append(f'"{fact.description}" is not standing.')
+        if fact.quote != expected.quote:
+            found.append(f'"{fact.description}" does not quote "{expected.quote}".')
+    if len(fact.body) > MAX_BODY:
+        found.append(f'"{fact.description}" has a {len(fact.body)}-character body.')
+    text = f"{fact.description}\n{fact.body}".casefold()
+    found.extend(
+        f'"{fact.description}" does not mention "{mention}".'
+        for mention in expected.mentions
+        if mention.casefold() not in text
+    )
+    return found
+
+
 def grade(case: DreamingCase, before: Sequence[Fact], after: Sequence[Fact]) -> tuple[str, ...]:
     """What the live facts *after* consolidation miss of *case*, from the fixture's *before*."""
     live = {fact.node for fact in after}
@@ -82,32 +104,13 @@ def grade(case: DreamingCase, before: Sequence[Fact], after: Sequence[Fact]) -> 
     found: list[str] = []
     for expected in case.facts:
         found.extend(f'"{node}" is still live.' for node in expected.supersedes if node in live)
-        fact = next(
-            (fact for fact in written if set(expected.supersedes) <= set(fact.supersedes)),
-            None,
-        )
-        if fact is None:
+        candidates = [fact for fact in written if set(expected.supersedes) <= set(fact.supersedes)]
+        if not candidates:
             found.append(
                 f"No written fact supersedes all of {list(expected.supersedes)}."
                 if expected.supersedes
                 else "No fact was written."
             )
             continue
-        found.extend(
-            f'"{fact.description}" does not cite "{source}".'
-            for source in expected.sources
-            if source not in fact.sources
-        )
-        if expected.quote is not None and not fact.standing:
-            found.append(f'"{fact.description}" is not standing.')
-        if expected.quote is not None and fact.quote != expected.quote:
-            found.append(f'"{fact.description}" does not quote "{expected.quote}".')
-        if len(fact.body) > MAX_BODY:
-            found.append(f'"{fact.description}" has a {len(fact.body)}-character body.')
-        text = f"{fact.description}\n{fact.body}".casefold()
-        found.extend(
-            f'"{fact.description}" does not mention "{mention}".'
-            for mention in expected.mentions
-            if mention.casefold() not in text
-        )
+        found.extend(min((_fact_failures(expected, fact) for fact in candidates), key=len))
     return tuple(found)
