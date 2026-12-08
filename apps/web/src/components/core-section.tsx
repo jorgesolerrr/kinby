@@ -2,7 +2,7 @@ import type { InstanceSummary } from "@kinby/contract"
 import { useId, useState } from "react"
 
 import { OperationSteps } from "@/components/operation-steps"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -11,6 +11,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type { Update } from "@/hooks/use-update"
 import { type InstanceNotice, noticeKey, noticeTitle } from "@/lib/instances"
+import { openStats } from "@/lib/selection"
 import type { Updating } from "@/lib/update"
 import { CircleCheckIcon, CircleXIcon, TriangleAlertIcon } from "lucide-react"
 
@@ -27,7 +28,7 @@ export function CoreSection({ instance, update }: { instance: InstanceSummary; u
   return (
     <div className="flex max-w-2xl flex-col gap-6">
       {instance.notices.map((notice) => (
-        <Notice key={noticeKey(notice)} notice={notice} />
+        <Notice key={noticeKey(notice)} notice={notice} instanceId={instance.instance_id} />
       ))}
       <ItemGroup aria-label="Core version">
         <Fact label="kinby">{instance.source_revision.slice(0, 7)}</Fact>
@@ -37,13 +38,20 @@ export function CoreSection({ instance, update }: { instance: InstanceSummary; u
   )
 }
 
-function Notice({ notice }: { notice: InstanceNotice }) {
+function Notice({ notice, instanceId }: { notice: InstanceNotice; instanceId: string }) {
   const titleId = useId()
   return (
     <Alert aria-labelledby={titleId}>
       <TriangleAlertIcon />
       <AlertTitle id={titleId}>{noticeTitle(notice)}</AlertTitle>
       <AlertDescription>{notice.message}</AlertDescription>
+      {notice.code === "zero_recall" && (
+        <AlertAction>
+          <Button size="xs" variant="outline" onClick={() => openStats(instanceId)}>
+            Stats
+          </Button>
+        </AlertAction>
+      )}
     </Alert>
   )
 }

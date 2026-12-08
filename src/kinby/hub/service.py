@@ -3504,6 +3504,13 @@ class Hub:
         answers = await self._answers(StatsGetCommand(since=since, until=now))
         every_line = self.registry.lines()
         workbenches = self._workbench_labels(every_line)
+        qualifying = {
+            instance_id
+            for instance_id, answer in answers.items()
+            if isinstance(answer, StatsGetResult)
+            and answer.recall is not None
+            and answer.recall.facts > 0
+        }
         lines = [
             (
                 line,
@@ -3511,6 +3518,7 @@ class Hub:
                 self.registry.runs(None, None, line_id=line.line_id, since=since, until=now),
             )
             for line in every_line
+            if line.owner_id in qualifying
         ]
         recalled = {
             run.run_id
