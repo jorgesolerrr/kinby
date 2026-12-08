@@ -300,6 +300,11 @@ def work_recall(
                 first_recalls.setdefault(node, event.timestamp)
 
     in_range = [done for done in work.values() if time_range.includes(done.at)]
+    turns = [
+        done
+        for unit, done in work.items()
+        if isinstance(unit, TurnKey) and time_range.includes(done.at)
+    ]
 
     def never_recalled(before: datetime | None = None) -> list[LiveFact]:
         return [
@@ -336,6 +341,8 @@ def work_recall(
         facts=len(live_facts),
         never_recalled=never_recalled(),
         weeks=weeks,
+        turns=len(turns),
+        turns_recalled=sum(done.recalled_fact for done in turns),
     )
 
 

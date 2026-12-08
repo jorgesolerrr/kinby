@@ -1,24 +1,35 @@
-"""What an instance's summary tells the user to look at: a kinby revision behind the hub's, or an
-environment without the hub route it holds."""
+"""What an instance's summary tells the user to look at: a kinby revision behind the hub's, an
+environment without the hub route it holds, or own turns that recalled no fact all day."""
 
 import asyncio
 import sqlite3
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
+
+import pytest
 
 from kinby.cli.client import ContractClient
 from kinby.contracts import (
     INSTANCE_LIST,
     INSTANCE_UPDATE,
+    NOTIFICATION_LIST,
     HubRouteMissing,
     InstanceListCommand,
     InstanceListResult,
     InstanceNotice,
     InstanceUpdateCommand,
     LifecycleOperationResult,
+    NotificationListCommand,
+    NotificationListResult,
     OperationState,
     RevisionBehind,
+    StatsGetCommand,
+    StatsGetResult,
+    WorkRecall,
+    ZeroRecall,
 )
+from kinby.core.stats import stats_summary
 from kinby.hub import Hub
 from kinby.hub.channels import ChannelNotification
 from tests.test_hub import (
@@ -33,6 +44,7 @@ from tests.test_hub import (
 )
 from tests.test_hub_channels import (
     FakeService,
+    FakeTime,
     next_sent,
     paired_channel,
     raised,
@@ -272,5 +284,130 @@ def test_an_instance_update_raises_the_notices_that_appeared_since(tmp_path):
         await until(
             lambda: any(sent.header == "alice · Instance notice" for sent in service.attempts)
         )
+
+    asyncio.run(scenario())
+
+
+def _recall(turns: int, *, recalled: int = 0, facts: int = 2) -> StatsGetResult:
+    """What an instance answers for the last 24 hours: its own *turns*, of which *recalled*
+    recalled a fact, beside a factory run that recalled one."""
+    return StatsGetResult(
+        records=[],
+        buckets=[],
+        total=stats_summary([], []),
+        plan_use=[],
+        limits=[],
+        unpriced_models=[],
+        runs=[],
+        recall=WorkRecall(
+            work=turns + 1,
+            recalled=recalled + 1,
+            facts=facts,
+            never_recalled=[],
+            weeks=[],
+            turns=turns,
+            turns_recalled=recalled,
+        ),
+    )
+
+
+ZERO_RECALL = ZeroRecall(
+    message=(
+        "None of the 5 own turns in the last 24 hours recalled a fact, though memory holds live "
+        "facts. Stats shows the recall share."
+    ),
+    work=5,
+)
+
+
+def _recall_hub(tmp_path: Path, control: FakeControl, time: FakeTime, **options) -> Hub:
+    return hub_at(
+        tmp_path / "hub", control=control, clock=time.clock, public_url=PUBLIC_URL, **options
+    )
+
+
+async def _notices_of(client: ContractClient, instance_id: UUID) -> list[InstanceNotice]:
+    listed = await client.call(INSTANCE_LIST, InstanceListCommand())
+    assert isinstance(listed, InstanceListResult)
+    [instance] = [found for found in listed.instances if found.instance_id == instance_id]
+    return instance.notices
+
+
+async def _notified(client: ContractClient, instance_id: UUID) -> list[tuple[str, str | None]]:
+    listed = await client.call(NOTIFICATION_LIST, NotificationListCommand(instance_id=instance_id))
+    assert isinstance(listed, NotificationListResult)
+    return [(notification.title, notification.link) for notification in listed.notifications]
+
+
+def test_the_hub_sweeps_recall_once_it_recovers_and_notifies_through_a_channel(tmp_path):
+    async def scenario() -> None:
+        control, time, service = FakeControl(), FakeTime(), FakeService()
+        hub = _recall_hub(tmp_path, control, time, channel_kinds={"fake": service.kind()})
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        async with served(hub) as address:
+            await paired_channel(client, address)
+        control.usage[f"http://kinby-{alice}:8787"] = _recall(5)
+
+        await hub.recover()
+        await until(lambda: any(sent.title == "Zero recall" for sent in service.attempts))
+
+        assert control.stats_asked[0] == StatsGetCommand(since=time.now - timedelta(hours=24))
+        assert await _notices_of(client, alice) == [ZERO_RECALL]
+        [sent] = [sent for sent in service.attempts if sent.title == "Zero recall"]
+        assert sent.header == "alice · Instance notice"
+        assert sent.text.startswith("None of the 5 own turns in the last 24")
+        assert sent.link == f"{PUBLIC_URL}/instances/{alice}/stats"
+
+    asyncio.run(scenario())
+
+
+def test_a_zero_recall_notifies_once_a_utc_day_and_clears_once_recall_resumes(tmp_path):
+    async def scenario() -> None:
+        control, time = FakeControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        address = f"http://kinby-{alice}:8787"
+        control.usage[address] = _recall(5)
+        notice = ("Zero recall", f"{PUBLIC_URL}/instances/{alice}/stats")
+
+        await hub.sweep_recall()
+        time.now += timedelta(hours=1)
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == [ZERO_RECALL]
+        assert await _notified(client, alice) == [notice]
+
+        time.now += timedelta(days=1)
+        await hub.sweep_recall()
+
+        assert await _notified(client, alice) == [notice, notice]
+
+        control.usage[address] = _recall(5, recalled=1)
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [_recall(4), _recall(5, recalled=1), _recall(5, facts=0)],
+    ids=["fewer than 5 turns", "a turn recalled a fact", "no live fact"],
+)
+def test_a_sweep_stays_silent_on_an_instance_whose_recall_is_not_zero(tmp_path, answer):
+    async def scenario() -> None:
+        control, time = FakeControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        control.usage[f"http://kinby-{alice}:8787"] = answer
+
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == []
+        assert await _notified(client, alice) == []
 
     asyncio.run(scenario())

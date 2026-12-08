@@ -4586,7 +4586,8 @@
               "mapping": {
                 "hub_route_missing": "#/$defs/HubRouteMissing",
                 "mcp_server_failed": "#/$defs/McpServerFailed",
-                "revision_behind": "#/$defs/RevisionBehind"
+                "revision_behind": "#/$defs/RevisionBehind",
+                "zero_recall": "#/$defs/ZeroRecall"
               },
               "propertyName": "code"
             },
@@ -4599,6 +4600,9 @@
               },
               {
                 "$ref": "#/$defs/McpServerFailed"
+              },
+              {
+                "$ref": "#/$defs/ZeroRecall"
               }
             ]
           },
@@ -14540,6 +14544,14 @@
         "recalled": {
           "type": "integer"
         },
+        "turns": {
+          "default": 0,
+          "type": "integer"
+        },
+        "turns_recalled": {
+          "default": 0,
+          "type": "integer"
+        },
         "weeks": {
           "items": {
             "$ref": "#/$defs/RecallWeek"
@@ -15309,6 +15321,42 @@
         "type"
       ],
       "title": "WorkspaceReverted",
+      "type": "object"
+    },
+    "ZeroRecall": {
+      "additionalProperties": false,
+      "description": "Work over the last 24 hours recalled no fact while the instance holds live facts: its\nrecall share dropped to zero.",
+      "properties": {
+        "code": {
+          "const": "zero_recall",
+          "default": "zero_recall",
+          "type": "string"
+        },
+        "line_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "message": {
+          "type": "string"
+        },
+        "work": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "message",
+        "work",
+        "code"
+      ],
+      "title": "ZeroRecall",
       "type": "object"
     }
   },

@@ -18,7 +18,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import IO
@@ -392,6 +392,7 @@ from kinby.contracts import (
     WorkbenchStartCommand,
     WorkbenchStopCommand,
     WorkbenchUpdateCommand,
+    ZeroRecall,
 )
 from kinby.core.clock import utc_now
 from kinby.core.contract_server import CONTROL_TOKEN_VARIABLE
@@ -557,6 +558,10 @@ _STOP_OBSERVE_SECONDS = 120
 READY_OBSERVE_SECONDS = 120
 #: How long a stats summary waits for one instance before it counts it unreachable.
 STATS_SECONDS = 5
+#: How often the hub sweeps its running instances' recall over the last 24 hours (ADR 0138).
+_RECALL_SWEEP_SECONDS = 3600
+#: The fewest own turns in 24 hours whose zero recall raises a notice, so a quiet day stays silent.
+_ZERO_RECALL_WORK = 5
 #: Pause before calling a drain again, so a socket that closes immediately does not spin.
 _DRAIN_RETRY_SECONDS = 0.2
 _RUNTIME_STOPPED = frozenset({"absent", "created", "stopped", "failed"})
@@ -577,6 +582,7 @@ _NOTICE_TITLES = {
     "revision_behind": "Revision behind",
     "hub_route_missing": "Hub route missing",
     "mcp_server_failed": "MCP server failed",
+    "zero_recall": "Zero recall",
 }
 #: What an instance answers for an approval that no longer waits: gone, or its turn ended.
 _NOT_WAITING = frozenset({ErrorCode.NOT_FOUND, ErrorCode.NO_ACTIVE_TURN})
@@ -644,6 +650,23 @@ def _notices(
             message=message, server=server
         )
     return notices
+
+
+def _zero_recall(answer: StatsGetResult | Uncounted) -> ZeroRecall | None:
+    """The notice an instance's answer for the last 24 hours raises: enough own turns, none of
+    which recalled a fact, while it holds a live fact."""
+    if isinstance(answer, Uncounted) or answer.recall is None:
+        return None
+    recall = answer.recall
+    if recall.turns < _ZERO_RECALL_WORK or recall.turns_recalled > 0 or recall.facts == 0:
+        return None
+    return ZeroRecall(
+        message=(
+            f"None of the {recall.turns} own turns in the last 24 hours recalled a fact, though "
+            "memory holds live facts. Stats shows the recall share."
+        ),
+        work=recall.turns,
+    )
 
 
 def _selection(record: ManagedInstance, revision: str) -> ImageSelection:
@@ -989,6 +1012,12 @@ class Hub:
                 clock,
             )
             self.outbox = Outbox(self.registry, self.channels, public_url, clock, sleep)
+            self._clock = clock
+            #: The zero-recall notice of each running instance the last recall sweep found one on.
+            self._zero_recalls: dict[UUID, ZeroRecall] = {}
+            #: The recall sweep, which runs for as long as the hub does, unlike the work in
+            #: `_tasks`, which ends.
+            self._recall_sweep: asyncio.Task[None] | None = None
             self.runs = FactoryRuns(
                 self.registry,
                 self.factories,
@@ -3329,6 +3358,8 @@ class Hub:
         self.outbox.resume()
         self.replies.resume()
         await self._raise_notices()
+        if self._recall_sweep is None:
+            self._recall_sweep = asyncio.create_task(self._sweep_recall_hourly())
         if not self._home_lost(recovery):
             return recovery
         return replace(recovery, home=self._create_home())
@@ -3375,6 +3406,9 @@ class Hub:
     async def _summary(self, record: ManagedInstance, hub_revision: str) -> InstanceSummary:
         files = self._files(record)
         observed = await self._observed(record, files)
+        notices = [*self._notices_of(record, files, hub_revision).values()]
+        if (zero_recall := self._zero_recalls.get(record.instance_id)) is not None:
+            notices.append(zero_recall)
         return InstanceSummary(
             instance_id=record.instance_id,
             manifest_id=record.manifest_id,
@@ -3389,7 +3423,7 @@ class Hub:
             avatar=record.avatar,
             setup_pending=self._setup(record, files).pending,
             home=record.home,
-            notices=[*self._notices_of(record, files, hub_revision).values()],
+            notices=notices,
         )
 
     def _notices_of(
@@ -3423,6 +3457,36 @@ class Hub:
                     text=notice.message,
                     page=f"/instances/{record.instance_id}",
                 )
+
+    async def _sweep_recall_hourly(self) -> None:
+        while True:
+            try:
+                await self.sweep_recall()
+            except Exception:
+                _logger.exception("Could not sweep recall")
+            # Not the injected sleep, which moves the outbox's clock: a fake one would spin here.
+            await asyncio.sleep(_RECALL_SWEEP_SECONDS)
+
+    async def sweep_recall(self) -> None:
+        """Ask every running instance for its last 24 hours, hold a zero-recall notice for each
+        one whose own turns recalled no fact, and notify it once a UTC day while it holds. A
+        notice the sweep no longer finds clears. Nothing is stored (ADR 0063, ADR 0138)."""
+        now = self._clock()
+        answers = await self._answers(StatsGetCommand(since=now - timedelta(hours=24)))
+        self._zero_recalls = {
+            instance_id: notice
+            for instance_id, answer in answers.items()
+            if (notice := _zero_recall(answer)) is not None
+        }
+        for instance_id, notice in self._zero_recalls.items():
+            self.outbox.notify(
+                instance_id,
+                f"zero_recall:turns:{now.date()}",
+                source="Instance notice",
+                title=_NOTICE_TITLES[notice.code],
+                text=notice.message,
+                page=f"/instances/{instance_id}/stats",
+            )
 
     async def status(self, command: InstanceStatusCommand) -> InstanceStatusResult:
         record = self._active_instance(command.instance_id)
