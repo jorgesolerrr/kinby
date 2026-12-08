@@ -585,8 +585,6 @@ _NOTICE_TITLES = {
     "mcp_server_failed": "MCP server failed",
     "zero_recall": "Zero recall",
 }
-#: The title of the notification a line's zero recall raises, apart from the owner's own turns'.
-_LINE_ZERO_RECALL_TITLE = "Zero recall in factory runs"
 #: What an instance answers for an approval that no longer waits: gone, or its turn ended.
 _NOT_WAITING = frozenset({ErrorCode.NOT_FOUND, ErrorCode.NO_ACTIVE_TURN})
 #: Colors and cursor moves a command prints around its URL and code.
@@ -656,11 +654,14 @@ def _notices(
 
 
 def _zero_recalls(
-    answer: StatsGetResult | Uncounted, lines: Iterable[tuple[Line, str, list[FactoryRun]]]
+    answer: StatsGetResult | Uncounted,
+    lines: Iterable[tuple[Line, str, list[FactoryRun]]],
+    recalled: Collection[UUID],
 ) -> list[ZeroRecall]:
     """The notices an instance's answer for the last 24 hours raises while it holds a live fact:
     one when enough own turns recalled no fact, and one for each of its *lines*, given with its
-    workbench's name and its runs in those hours, when enough runs recalled none."""
+    workbench's name and its runs in those hours, when enough runs recalled none. *recalled* holds
+    the runs that recalled a fact in any instance."""
     if isinstance(answer, Uncounted) or answer.recall is None or answer.recall.facts == 0:
         return []
     recall = answer.recall
@@ -675,7 +676,6 @@ def _zero_recalls(
                 work=recall.turns,
             )
         )
-    recalled = {run.run_id for run in answer.runs or [] if run.recalled_fact}
     for line, workbench, runs in lines:
         if len(runs) >= _ZERO_RECALL_WORK and not any(run.run_id in recalled for run in runs):
             notices.append(
@@ -686,6 +686,8 @@ def _zero_recalls(
                         "memory holds live facts. Stats shows the recall share."
                     ),
                     line_id=line.line_id,
+                    factory=line.factory,
+                    workbench=workbench,
                     work=len(runs),
                 )
             )
@@ -3498,36 +3500,47 @@ class Hub:
         longer finds clears. Nothing is stored (ADR 0063, ADR 0138)."""
         now = self._clock()
         since = now - timedelta(hours=24)
-        answers = await self._answers(StatsGetCommand(since=since))
+        answers = await self._answers(StatsGetCommand(since=since, until=now))
         lines = [
             (
                 line,
                 self._instance_name(line.workbench_id),
-                self.registry.runs(None, None, line_id=line.line_id, since=since),
+                self.registry.runs(None, None, line_id=line.line_id, since=since, until=now),
             )
             for line in self.registry.lines()
         ]
+        recalled = {
+            run.run_id
+            for answer in answers.values()
+            if isinstance(answer, StatsGetResult)
+            for run in answer.runs or []
+            if run.recalled_fact
+        }
         self._zero_recalls = {
             instance_id: notices
             for instance_id, answer in answers.items()
             if (
                 notices := _zero_recalls(
-                    answer, [owned for owned in lines if owned[0].owner_id == instance_id]
+                    answer,
+                    [owned for owned in lines if owned[0].owner_id == instance_id],
+                    recalled,
                 )
             )
         }
+        # The day the outbox notifies on, which a sweep that waited past midnight has moved to.
+        day = self._clock().date()
         for instance_id, notices in self._zero_recalls.items():
             for notice in notices:
-                scope = "turns" if notice.line_id is None else f"line:{notice.line_id}"
+                if notice.line_id is None:
+                    scope, title = "turns", _NOTICE_TITLES[notice.code]
+                else:
+                    scope = f"line:{notice.line_id}"
+                    title = f'Zero recall in line "{notice.factory}" on "{notice.workbench}"'
                 self.outbox.notify(
                     instance_id,
-                    f"zero_recall:{scope}:{now.date()}",
+                    f"zero_recall:{scope}:{day}",
                     source="Instance notice",
-                    title=(
-                        _NOTICE_TITLES[notice.code]
-                        if notice.line_id is None
-                        else _LINE_ZERO_RECALL_TITLE
-                    ),
+                    title=title,
                     text=notice.message,
                     page=f"/instances/{instance_id}/stats",
                 )

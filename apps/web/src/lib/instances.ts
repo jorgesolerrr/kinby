@@ -25,11 +25,12 @@ const NOTICE_TITLES: Record<InstanceNotice["code"], string> = {
 
 /**
  * What a notice the hub reports about an instance is called. A failed MCP server is named, and a
- * line's zero recall is told from the instance's own.
+ * line's zero recall names the line, as the hub's notification does.
  */
 export function noticeTitle(notice: InstanceNotice): string {
   if (notice.code === "mcp_server_failed") return `MCP server ${notice.server} failed`
-  if (notice.code === "zero_recall" && notice.line_id != null) return "Zero recall in factory runs"
+  if (notice.code === "zero_recall" && notice.line_id != null)
+    return `Zero recall in line "${notice.factory}" on "${notice.workbench}"`
   return NOTICE_TITLES[notice.code]
 }
 

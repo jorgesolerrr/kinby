@@ -200,8 +200,11 @@ describe("a thread's panel", () => {
       }
       const line = (line_id: string) => ({
         code: "zero_recall" as const,
-        message: 'None of the 5 factory runs of line "checks" recalled a fact.',
+        message:
+          'None of the 5 factory runs of line "checks" on workbench "coder" recalled a fact.',
         line_id,
+        factory: "checks",
+        workbench: "coder",
         work: 5,
       })
       const first = "0b8e5f4e-5d0c-4a43-9c8e-0d6f1c7a2b11"
@@ -213,14 +216,17 @@ describe("a thread's panel", () => {
       ])
       await act(async () => subscription().subscribed(0))
       const user = userEvent.setup()
+      const secondAlert = screen.getAllByRole("alert")[2]
 
       relist([turns, line(second)])
 
-      const [own, ran] = screen.getAllByRole("alert")
-      expect(screen.getAllByRole("alert")).toHaveLength(2)
+      const alerts = screen.getAllByRole("alert")
+      expect(alerts).toHaveLength(2)
+      const [own, ran] = alerts
+      expect(ran).toBe(secondAlert)
+      expect(within(own).getByText("Zero recall")).toBeDefined()
       expect(own.textContent).toContain(turns.message)
-      expect(own.textContent).not.toContain("factory runs")
-      expect(ran.textContent).toContain("Zero recall in factory runs")
+      expect(within(ran).getByText('Zero recall in line "checks" on "coder"')).toBeDefined()
       expect(ran.textContent).toContain(line(second).message)
 
       await user.click(within(ran).getByRole("button", { name: "Stats" }))

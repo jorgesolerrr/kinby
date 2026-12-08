@@ -2166,9 +2166,11 @@ export interface McpServerFailed {
  */
 export interface ZeroRecall {
   code: "zero_recall";
+  factory?: FactoryName | null;
   line_id?: string | null;
   message: string;
   work: number;
+  workbench?: string | null;
 }
 /**
  * Run one of the instance's subscription logins in a setup container.
