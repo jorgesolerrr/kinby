@@ -7,6 +7,7 @@ import asyncio
 import os
 import shlex
 import signal
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ from kinby.plugins.hooks import Hook, HookResult, StepEnd
 from kinby.plugins.tools import Tool
 
 #: Names one subprocess launch of a step in the environment of every process it starts.
-LAUNCH_ENV = "KINBY_LAUNCH"
+_LAUNCH_ENV = "KINBY_LAUNCH"
 #: How much of a failed or timed-out command's output its step's summary keeps, from the end.
 _OUTPUT_TAIL = 2_000
 #: How many bytes from the end of a command's output file are read to build its tail.
@@ -91,7 +92,7 @@ def _matches_leftover(proc: Path, pid: int, marker: bytes, pgid: int | None) -> 
     return ids is not None and pgid in ids
 
 
-def kill_leftovers(launch: str, pgid: int | None = None) -> None:
+def _kill_leftovers(launch: str, pgid: int | None) -> None:
     """Kill every process *launch* started that is still running.
 
     A command or coding client can start children in process groups of their own, and a server it
@@ -99,7 +100,7 @@ def kill_leftovers(launch: str, pgid: int | None = None) -> None:
     environment, and surviving members of a reaped leader's group or session still carry its
     *pgid* even if they cleared their environment. Only Linux has /proc to find them in.
     """
-    marker = f"{LAUNCH_ENV}={launch}".encode()
+    marker = f"{_LAUNCH_ENV}={launch}".encode()
     self_pid = os.getpid()
     for proc in Path("/proc").glob("[0-9]*"):
         with suppress(OSError, ValueError):
@@ -115,12 +116,13 @@ def kill_leftovers(launch: str, pgid: int | None = None) -> None:
                 os.close(pidfd)
 
 
-async def stop_process_tree(process: asyncio.subprocess.Process | None, launch: str) -> None:
+async def _stop_process_tree(process: asyncio.subprocess.Process | None, launch: str) -> None:
     """Kill *process*'s group if it is still running, reap it, then kill any escaped leftovers.
 
     On Linux, numeric ``os.killpg`` is only called while *process* is unreaped, and surviving
     members of a reaped leader's group or session are killed through ``/proc`` and pidfd so a
-    recycled process group ID is never signalled.
+    recycled process group ID is never signalled. Off Linux (where ``/proc`` is absent),
+    ``os.killpg`` still runs after the leader is reaped.
     """
     pgid = None if process is None else process.pid
     try:
@@ -128,11 +130,11 @@ async def stop_process_tree(process: asyncio.subprocess.Process | None, launch: 
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             await process.wait()
-        elif process is not None and not Path("/proc").is_dir():
+        elif process is not None and sys.platform != "linux":
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
     finally:
-        kill_leftovers(launch, pgid)
+        _kill_leftovers(launch, pgid)
 
 
 async def run_subprocess(
@@ -142,12 +144,12 @@ async def run_subprocess(
     env: Mapping[str, str],
     deadline: float | None,
     stdout: IO[bytes],
-    stderr: IO[bytes] | None = None,
+    stderr: IO[bytes] | int,
     stdin: IO[bytes] | None = None,
 ) -> SubprocessOutcome:
     """Run one subprocess in its own session until it exits or *deadline* passes.
 
-    A unique ``LAUNCH_ENV`` marker tags every descendant, and teardown kills both the process
+    A unique ``KINBY_LAUNCH`` marker tags every descendant, and teardown kills both the process
     group and any escaped leftovers on exit, failure, timeout, or cancellation.
     """
     launch = uuid4().hex
@@ -162,10 +164,10 @@ async def run_subprocess(
                 process = await asyncio.create_subprocess_exec(
                     *argv,
                     cwd=cwd,
-                    env=dict(env) | {LAUNCH_ENV: launch},
+                    env=dict(env) | {_LAUNCH_ENV: launch},
                     stdin=stdin,
                     stdout=stdout,
-                    stderr=asyncio.subprocess.STDOUT if stderr is None else stderr,
+                    stderr=stderr,
                     # Its own process group, so whatever the command starts is killed with it.
                     start_new_session=True,
                 )
@@ -182,7 +184,7 @@ async def run_subprocess(
         timed_out = True
     finally:
         if launched:
-            await stop_process_tree(process, launch)
+            await _stop_process_tree(process, launch)
     duration_ms = round((monotonic() - started) * 1000)
     if timed_out:
         return ProcessTimedOut(duration_ms=duration_ms)
@@ -359,6 +361,7 @@ async def _run_command(
             env=os.environ,
             deadline=deadline,
             stdout=output,
+            stderr=asyncio.subprocess.STDOUT,
         )
         match outcome:
             case ProcessStartError(message=message):
