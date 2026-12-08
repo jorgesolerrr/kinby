@@ -1,7 +1,7 @@
 import type { InstanceClient, View } from "@kinby/contract"
 import { CallError } from "@kinby/contract"
 import { stubCaller, stubSubscriber } from "@kinby/contract/testing"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -242,7 +242,7 @@ describe("ViewPage", () => {
     )
 
     expect(await screen.findByText(/Changed Oct 26, 2026/)).toBeTruthy()
-    await waitFor(() => expect(posted()).toEqual([[{ kinby: "data", data: { postings } }, "*"]]))
+    expect(posted()).toEqual([[{ kinby: "data", data: { postings } }, "*"]])
     expect(frame().getAttribute("srcdoc")).toBe(drawn)
   })
 

@@ -496,6 +496,7 @@ def test_usage_get_returns_each_threads_context_size_and_its_models_window(
     tmp_path: Path,
 ) -> None:
     opus = "anthropic:claude-opus-5-5"
+    haiku = "anthropic:claude-haiku-5-5"
 
     async def scenario() -> None:
         dispatcher = build_dispatcher(
@@ -510,12 +511,14 @@ def test_usage_get_returns_each_threads_context_size_and_its_models_window(
                             _model_call(opus, 30_000, 25_000, 4_000),
                         ],
                         "Next": [_model_call(opus, 12_000, 10_000, 1_500)],
+                        "Haiku": [_model_call(haiku, 8_000, 6_000, 1_000)],
                     }
                 ),
             ),
         )
         first = await _record_turn(dispatcher, "First")
         await _record_turn(dispatcher, "Next", first.thread_id)
+        haiku_turn = await _record_turn(dispatcher, "Haiku")
         silent = await _record_turn(dispatcher, "Silent")
 
         result = await dispatcher.dispatch("usage.get", {}, {Scope.INSTANCE_READ})
@@ -524,7 +527,11 @@ def test_usage_get_returns_each_threads_context_size_and_its_models_window(
         sizes = {
             thread.thread_id: (thread.context_size, thread.window) for thread in result.threads
         }
-        assert sizes == {first.thread_id: (12_000, 1_000_000), silent.thread_id: (None, None)}
+        assert sizes == {
+            first.thread_id: (12_000, 1_000_000),
+            haiku_turn.thread_id: (8_000, 1_000_000),
+            silent.thread_id: (None, None),
+        }
 
     asyncio.run(scenario())
 
