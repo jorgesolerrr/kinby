@@ -7,6 +7,7 @@ import fcntl
 import logging
 import re
 import shutil
+from collections import Counter
 from collections.abc import (
     Awaitable,
     Callable,
@@ -560,7 +561,8 @@ READY_OBSERVE_SECONDS = 120
 STATS_SECONDS = 5
 #: How often the hub sweeps its running instances' recall over the last 24 hours (ADR 0138).
 _RECALL_SWEEP_SECONDS = 3600
-#: The fewest own turns in 24 hours whose zero recall raises a notice, so a quiet day stays silent.
+#: The fewest own turns, or factory runs of a line, in 24 hours whose zero recall raises a notice,
+#: so a quiet day stays silent.
 _ZERO_RECALL_WORK = 5
 #: Pause before calling a drain again, so a socket that closes immediately does not spin.
 _DRAIN_RETRY_SECONDS = 0.2
@@ -652,21 +654,45 @@ def _notices(
     return notices
 
 
-def _zero_recall(answer: StatsGetResult | Uncounted) -> ZeroRecall | None:
-    """The notice an instance's answer for the last 24 hours raises: enough own turns, none of
-    which recalled a fact, while it holds a live fact."""
-    if isinstance(answer, Uncounted) or answer.recall is None:
-        return None
+def _zero_recalls(
+    answer: StatsGetResult,
+    lines: Iterable[tuple[Line, str, list[FactoryRun]]],
+    recalled: Collection[UUID],
+) -> list[ZeroRecall]:
+    """The notices an instance's answer for the last 24 hours raises while it holds a live fact:
+    one when enough own turns recalled no fact, and one for each of its *lines*, given with its
+    workbench's name and its runs in those hours, when enough runs recalled none. *recalled* holds
+    the runs that recalled a fact in any instance."""
+    if answer.recall is None or answer.recall.facts == 0:
+        return []
     recall = answer.recall
-    if recall.turns < _ZERO_RECALL_WORK or recall.turns_recalled > 0 or recall.facts == 0:
-        return None
-    return ZeroRecall(
-        message=(
-            f"None of the {recall.turns} own turns in the last 24 hours recalled a fact, though "
-            "memory holds live facts. Stats shows the recall share."
-        ),
-        work=recall.turns,
-    )
+    notices: list[ZeroRecall] = []
+    if recall.turns >= _ZERO_RECALL_WORK and recall.turns_recalled == 0:
+        notices.append(
+            ZeroRecall(
+                message=(
+                    f"None of the {recall.turns} own turns in the last 24 hours recalled a fact, "
+                    "though memory holds live facts. Stats shows the recall share."
+                ),
+                work=recall.turns,
+            )
+        )
+    for line, workbench, runs in lines:
+        if len(runs) >= _ZERO_RECALL_WORK and not any(run.run_id in recalled for run in runs):
+            notices.append(
+                ZeroRecall(
+                    message=(
+                        f'None of the {len(runs)} factory runs of line "{line.factory}" on '
+                        f'workbench "{workbench}" in the last 24 hours recalled a fact, though '
+                        "memory holds live facts. Stats shows the recall share."
+                    ),
+                    line_id=line.line_id,
+                    factory=line.factory,
+                    workbench=workbench,
+                    work=len(runs),
+                )
+            )
+    return notices
 
 
 def _selection(record: ManagedInstance, revision: str) -> ImageSelection:
@@ -1013,8 +1039,8 @@ class Hub:
             )
             self.outbox = Outbox(self.registry, self.channels, public_url, clock, sleep)
             self._clock = clock
-            #: The zero-recall notice of each running instance the last recall sweep found one on.
-            self._zero_recalls: dict[UUID, ZeroRecall] = {}
+            #: The zero-recall notices of each running instance the last recall sweep found any on.
+            self._zero_recalls: dict[UUID, list[ZeroRecall]] = {}
             #: The recall sweep, which runs for as long as the hub does, unlike the work in
             #: `_tasks`, which ends.
             self._recall_sweep: asyncio.Task[None] | None = None
@@ -1068,7 +1094,10 @@ class Hub:
             raise
 
     def close(self) -> None:
-        """Release this directory so another process can own it."""
+        """Stop background sweeps and release this directory so another process can own it."""
+        if self._recall_sweep is not None:
+            self._recall_sweep.cancel()
+            self._recall_sweep = None
         self.registry.close()
         self._directory_lock.close()
 
@@ -3406,9 +3435,10 @@ class Hub:
     async def _summary(self, record: ManagedInstance, hub_revision: str) -> InstanceSummary:
         files = self._files(record)
         observed = await self._observed(record, files)
-        notices = [*self._notices_of(record, files, hub_revision).values()]
-        if (zero_recall := self._zero_recalls.get(record.instance_id)) is not None:
-            notices.append(zero_recall)
+        notices = [
+            *self._notices_of(record, files, hub_revision).values(),
+            *self._zero_recalls.get(record.instance_id, []),
+        ]
         return InstanceSummary(
             instance_id=record.instance_id,
             manifest_id=record.manifest_id,
@@ -3469,24 +3499,89 @@ class Hub:
 
     async def sweep_recall(self) -> None:
         """Ask every running instance for its last 24 hours, hold a zero-recall notice for each
-        one whose own turns recalled no fact, and notify it once a UTC day while it holds. A
-        notice the sweep no longer finds clears. Nothing is stored (ADR 0063, ADR 0138)."""
+        one whose own turns recalled no fact, and for each line it owns whose factory runs
+        recalled none, and notify each once a UTC day while it holds. A notice clears once a
+        reply no longer finds it or the instance stops; an unreadable instance keeps its
+        previous notices. Nothing is stored (ADR 0063, ADR 0138)."""
         now = self._clock()
-        answers = await self._answers(StatsGetCommand(since=now - timedelta(hours=24)))
-        self._zero_recalls = {
-            instance_id: notice
+        since = now - timedelta(hours=24)
+        answers = await self._answers(StatsGetCommand(since=since, until=now))
+        every_line = self.registry.lines()
+        workbenches = self._workbench_labels(every_line)
+        qualifying = {
+            instance_id
             for instance_id, answer in answers.items()
-            if (notice := _zero_recall(answer)) is not None
+            if isinstance(answer, StatsGetResult)
+            and answer.recall is not None
+            and answer.recall.facts > 0
         }
-        for instance_id, notice in self._zero_recalls.items():
-            self.outbox.notify(
-                instance_id,
-                f"zero_recall:turns:{now.date()}",
-                source="Instance notice",
-                title=_NOTICE_TITLES[notice.code],
-                text=notice.message,
-                page=f"/instances/{instance_id}/stats",
+        lines = [
+            (
+                line,
+                workbenches[line.line_id],
+                self.registry.runs(None, None, line_id=line.line_id, since=since, until=now),
             )
+            for line in every_line
+            if line.owner_id in qualifying
+        ]
+        recalled = {
+            run.run_id
+            for answer in answers.values()
+            if isinstance(answer, StatsGetResult)
+            for run in answer.runs or []
+            if run.recalled_fact
+        }
+        previous = self._zero_recalls
+        updated: dict[UUID, list[ZeroRecall]] = {}
+        observed: list[tuple[UUID, list[ZeroRecall]]] = []
+        for instance_id, answer in answers.items():
+            match answer:
+                case Uncounted.UNREACHABLE:
+                    if kept := previous.get(instance_id):
+                        updated[instance_id] = kept
+                case StatsGetResult():
+                    if notices := _zero_recalls(
+                        answer,
+                        [owned for owned in lines if owned[0].owner_id == instance_id],
+                        recalled,
+                    ):
+                        updated[instance_id] = notices
+                        observed.append((instance_id, notices))
+                case Uncounted.SKIPPED | Uncounted.OUTDATED:
+                    pass
+        self._zero_recalls = updated
+        for instance_id, notices in observed:
+            for notice in notices:
+                # One read dates both the key and the notification, so midnight cannot fall between.
+                raised_at = self._clock()
+                if notice.line_id is None:
+                    scope, title = "turns", _NOTICE_TITLES[notice.code]
+                else:
+                    scope = f"line:{notice.line_id}"
+                    title = f'Zero recall in line "{notice.factory}" on "{notice.workbench}"'
+                self.outbox.notify(
+                    instance_id,
+                    f"zero_recall:{scope}:{raised_at.date()}",
+                    source="Instance notice",
+                    title=title,
+                    text=notice.message,
+                    page=f"/instances/{instance_id}/stats",
+                    raised_at=raised_at,
+                )
+
+    def _workbench_labels(self, lines: Sequence[Line]) -> dict[UUID, str]:
+        """Each line's workbench by name. A removed workbench leaves its name to a new one, so
+        where an owner's lines of one factory share it, each names its workbench's ID as well."""
+        names = {line.line_id: self._instance_name(line.workbench_id) for line in lines}
+        shared = Counter((line.owner_id, line.factory, names[line.line_id]) for line in lines)
+        return {
+            line.line_id: (
+                names[line.line_id]
+                if shared[(line.owner_id, line.factory, names[line.line_id])] == 1
+                else f"{names[line.line_id]} ({str(line.workbench_id)[:8]})"
+            )
+            for line in lines
+        }
 
     async def status(self, command: InstanceStatusCommand) -> InstanceStatusResult:
         record = self._active_instance(command.instance_id)
@@ -4520,12 +4615,23 @@ class Hub:
     async def _usage(
         self, record: ManagedInstance, command: StatsGetCommand
     ) -> StatsGetResult | Uncounted:
-        """A slow instance counts as unreachable, so it cannot hold up the others."""
+        """A slow or unreadable instance counts as unreachable, so it cannot hold up the others."""
         try:
             async with asyncio.timeout(STATS_SECONDS):
-                if (await self._runtime.status(record.runtime_id)).state != "running":
-                    return Uncounted.SKIPPED
-                return await self._control.stats(await self._endpoint(record), command)
+                try:
+                    if (await self._runtime.status(record.runtime_id)).state != "running":
+                        return Uncounted.SKIPPED
+                    endpoint = await self._endpoint(record)
+                except ControlUnreachable, TimeoutError:
+                    return Uncounted.UNREACHABLE
+                except Exception as exc:
+                    _logger.warning(
+                        "Could not read runtime state of instance %s: %s",
+                        record.instance_id,
+                        exc,
+                    )
+                    return Uncounted.UNREACHABLE
+                return await self._control.stats(endpoint, command)
         except ControlUnreachable, TimeoutError:
             return Uncounted.UNREACHABLE
         except IncompatibleLifecycleEndpoint as exc:

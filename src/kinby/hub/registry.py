@@ -573,6 +573,8 @@ class HubRegistry:
                     ON factory_runs (instance_id, work_item);
                 CREATE INDEX IF NOT EXISTS factory_runs_by_creation
                     ON factory_runs (instance_id, created_at);
+                CREATE INDEX IF NOT EXISTS factory_runs_by_line_creation
+                    ON factory_runs (line_id, created_at);
                 CREATE INDEX IF NOT EXISTS factory_runs_by_ended_call ON factory_runs (ended_call);
                 CREATE INDEX IF NOT EXISTS step_attempts_by_run ON step_attempts (run_id);
                 CREATE INDEX IF NOT EXISTS run_stops_by_told ON run_stops (told);

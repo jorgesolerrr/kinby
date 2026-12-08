@@ -1649,6 +1649,10 @@ class ZeroRecall(ContractModel):
     message: str
     #: The line whose factory runs did the work, None for the instance's own turns.
     line_id: UUID | None = None
+    #: The line's factory and the name of its workbench, which tell two lines apart. None for the
+    #: instance's own turns.
+    factory: FactoryName | None = None
+    workbench: str | None = None
     #: The work in the last 24 hours.
     work: int
 

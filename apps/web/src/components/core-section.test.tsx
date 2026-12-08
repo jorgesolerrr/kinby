@@ -106,6 +106,44 @@ describe("CoreSection", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
+  it("gives each zero-recall notice a Stats action that opens the instance's Stats tab", async () => {
+    const turnsMessage = "None of the 5 own turns in the last 24 hours recalled a fact."
+    const lineMessage =
+      'None of the 5 factory runs of line "checks" on workbench "coder" recalled a fact.'
+    const { user } = openSection(
+      instanceSummary({
+        instance_id: "hub-ada",
+        notices: [
+          { code: "zero_recall", message: turnsMessage, work: 5 },
+          {
+            code: "zero_recall",
+            message: lineMessage,
+            line_id: "0b8e5f4e-5d0c-4a43-9c8e-0d6f1c7a2b11",
+            factory: "checks",
+            workbench: "coder",
+            work: 5,
+          },
+        ],
+      }),
+    )
+
+    const [own, line] = screen.getAllByRole("alert")
+    expect(within(own as HTMLElement).getByText("Zero recall")).toBeDefined()
+    expect(own?.textContent).toContain(turnsMessage)
+    expect(
+      within(line as HTMLElement).getByText('Zero recall in line "checks" on "coder"'),
+    ).toBeDefined()
+    expect(line?.textContent).toContain(lineMessage)
+
+    window.history.pushState(null, "", "/instances/hub-ada/config/core")
+    await user.click(within(own as HTMLElement).getByRole("button", { name: "Stats" }))
+    expect(window.location.pathname).toBe("/instances/hub-ada/stats")
+
+    window.history.pushState(null, "", "/instances/hub-ada/config/core")
+    await user.click(within(line as HTMLElement).getByRole("button", { name: "Stats" }))
+    expect(window.location.pathname).toBe("/instances/hub-ada/stats")
+  })
+
   it("updates core to the hub's revision and shows the operation's steps", async () => {
     let finishedYet = false
     const { caller, clock, onChanged, user } = openSection(behind, {

@@ -115,11 +115,12 @@ class Outbox:
         approval: WaitingApproval | None = None,
         stop: RunStopRef | None = None,
         ask: RunAskRef | None = None,
+        raised_at: datetime | None = None,
     ) -> UUID:
         """Record the notification under the hub's header and a link to the web app's *page*, once
         per key, and deliver it. The id of the notification the key names. *thread_id* is the
         thread it came from, if any, and *approval*, *stop* or *ask* the approval, run stop or
-        run's ask its options answer.
+        run's ask its options answer. *raised_at* is when it was raised, now without it.
 
         A channel that mutes the instance records it as muted and never sends it. Every channel
         that sends it offers to mute the instance, after the notification's own options.
@@ -149,7 +150,7 @@ class Outbox:
             notification,
             approval,
             stop,
-            self._clock(),
+            raised_at or self._clock(),
             deliveries,
             ask,
         )

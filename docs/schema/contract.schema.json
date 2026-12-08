@@ -15332,6 +15332,17 @@
           "default": "zero_recall",
           "type": "string"
         },
+        "factory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FactoryName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "line_id": {
           "anyOf": [
             {
@@ -15349,6 +15360,17 @@
         },
         "work": {
           "type": "integer"
+        },
+        "workbench": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
