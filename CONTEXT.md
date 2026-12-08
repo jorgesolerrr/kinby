@@ -1092,7 +1092,7 @@ A durable message about a **routine**'s first failure in a streak or its automat
 
 ### Failure policy
 
-The rule that counts consecutive failed **firings**, reports the first failure, and disables a **routine** at ten failures. Successful work resets the count; no work, interruption, and daily-budget refusal leave it unchanged.
+The rule that counts consecutive failed **firings**, reports the first failure, and disables a **routine** at ten failures. Successful work resets the count; no work, interruption, and daily-budget refusal leave it unchanged. A completed firing of a **line**'s intake routine also resets it, though it closes as a no-work turn: the intake runs no model, so its completed firing is a full successful run.
 
 ### Failure reset
 

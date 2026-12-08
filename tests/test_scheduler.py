@@ -21,6 +21,7 @@ from kinby.contracts import (
     MessageDelta,
     RoutineName,
     RoutineOrigin,
+    RoutineSummary,
     RoutineTrigger,
     Scope,
     SignalReceived,
@@ -45,6 +46,7 @@ from kinby.core.snapshots import SnapshotBoundary, snapshot_ref
 from kinby.core.turns import TurnOutcome
 from kinby.instance import FeedbackPolicy, ManifestError, load_instance
 from kinby.instance.schema import manifest_schema
+from kinby.plugins.hub import HUB_SCOPES_VARIABLE, HUB_URL_VARIABLE
 from tests.helpers import (
     FakeSnapshotStore,
     cannot_restore,
@@ -1287,6 +1289,49 @@ def test_failure_count_ignores_no_work_and_resets_on_work(tmp_path, failure):
         listed = await fire()
         assert listed.failure_count == 1
         assert len(listed.notices) == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("signalled", [False, True])
+def test_a_completed_intake_firing_resets_the_failure_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signalled: bool
+) -> None:
+    async def scenario() -> None:
+        frontmatter = "description: Intake\nrun: run_line_intake"
+        if signalled:
+            monkeypatch.setenv(HUB_URL_VARIABLE, "http://hub.test")
+            monkeypatch.setenv(HUB_SCOPES_VARIABLE, Scope.LINE_INTAKE.value)
+            monkeypatch.setenv("SIGNAL_SECRET", "secret")
+            frontmatter += "\nsignal:\n  secret: SIGNAL_SECRET"
+        instance = instance_at(tmp_path)
+        routine_file(instance, frontmatter)
+        runner = FailingRunner()
+        dispatcher = runtime(instance, FakeClock(datetime(2026, 9, 6, tzinfo=UTC)), runner)
+        assert dispatcher.scheduler is not None
+
+        async def fire(result: Exception | TurnOutcome) -> RoutineSummary:
+            assert dispatcher.scheduler is not None
+            runner.result = result
+            payload = {"body": "opened", "content_type": "text/plain"} if signalled else None
+            await call(dispatcher, "routine.run", name="news", payload=payload)
+            await dispatcher.scheduler.tick()
+            await dispatcher.scheduler.drain()
+            listed = await call(dispatcher, "routine.list")
+            assert not isinstance(listed, ErrorEnvelope)
+            return listed.routines[0]
+
+        for _ in range(9):
+            await fire(CodeStepFailed("workbench restarting"))
+        listed = await fire(TurnOutcome(outcome=CompletionOutcome.NO_WORK))
+        assert listed.last_run is not None and listed.last_run.outcome == "no-work"
+        assert listed.failure_count == 0
+        listed = await fire(CodeStepFailed("workbench restarting"))
+        assert listed.enabled and listed.failure_count == 1
+        assert [notice.kind for notice in listed.notices] == ["first-failure", "first-failure"]
+        for _ in range(9):
+            listed = await fire(CodeStepFailed("workbench restarting"))
+        assert not listed.enabled and listed.notices[-1].kind == "disabled"
 
     asyncio.run(scenario())
 
