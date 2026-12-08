@@ -342,7 +342,7 @@ def test_the_software_factory_carries_an_issue_from_intake_to_a_pull_request_it_
         assert [
             command.folder for command in (setup, implement, answer, fix, checks, publish)
         ] == 6 * [WORKTREE]
-        assert setup.step == CommandStepRun(run=["uv sync --frozen"])
+        assert setup.step == CommandStepRun(run=["uv sync --frozen"], timeout_seconds=900)
         assert implement.step == coding("implement", 60)
         assert implement.hook == "check_implementation"
         assert implement.results == BRANCH
@@ -350,7 +350,9 @@ def test_the_software_factory_carries_an_issue_from_intake_to_a_pull_request_it_
         assert answer.hook == "check_answers"
         assert fix.step == coding("fix", 30, resume="claude-1")
         assert fix.hook == "check_implementation"
-        assert checks.step == CommandStepRun(run=["uv sync --frozen", "bun run check"])
+        assert checks.step == CommandStepRun(
+            run=["uv sync --frozen", "bun run check"], timeout_seconds=1800
+        )
         assert publish.step == CodeStepRun(call="publish_pull_request")
         assert publish.work_item == {"issue": 7}
         assert publish.results == BRANCH

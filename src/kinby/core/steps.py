@@ -4,9 +4,18 @@ the bound on a step's result."""
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
+import signal
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryFile
+from time import monotonic
+from typing import IO
+from uuid import uuid4
 
 from pydantic import JsonValue
 
@@ -23,12 +32,164 @@ from kinby.plugins.errors import exception_message
 from kinby.plugins.hooks import Hook, HookResult, StepEnd
 from kinby.plugins.tools import Tool
 
-#: How much of a failed command's output its step's summary keeps, from the end.
+#: Names one subprocess launch of a step in the environment of every process it starts.
+_LAUNCH_ENV = "KINBY_LAUNCH"
+#: How much of a failed or timed-out command's output its step's summary keeps, from the end.
 _OUTPUT_TAIL = 2_000
+#: How many bytes from the end of a command's output file are read to build its tail.
+_OUTPUT_TAIL_BYTES = 64 * 1024
 #: The longest summary a step result keeps.
 _SUMMARY_CHARACTERS = 16_000
 #: The largest step result a workbench sends, serialized. Far under the hub's frame limit.
 _RESULT_BYTES = 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessExited:
+    """A subprocess ran to completion before its deadline."""
+
+    returncode: int
+    duration_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessTimedOut:
+    """A subprocess was still running at its deadline, or crossed it before returning."""
+
+    duration_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessStartError:
+    """A subprocess could not be started."""
+
+    message: str
+
+
+type SubprocessOutcome = ProcessExited | ProcessTimedOut | ProcessStartError
+
+
+def _proc_group_and_session(proc: Path) -> tuple[int, int] | None:
+    """Return ``(pgrp, session)`` for a live Linux ``/proc/<pid>`` entry, or None."""
+    with suppress(OSError, IndexError, ValueError):
+        fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+        if fields[0] == "Z":
+            return None
+        return int(fields[2]), int(fields[3])
+    return None
+
+
+def _matches_leftover(proc: Path, pid: int, marker: bytes, pgid: int | None) -> bool:
+    """True when *proc* belongs to the launch by env marker or surviving group/session."""
+    with suppress(OSError):
+        if marker in (proc / "environ").read_bytes().split(b"\0"):
+            return True
+    # Only match by group/session after the leader is gone (so /proc/<pgid> does not exist);
+    # while any member stays in the group or session, Linux holds the PID and will not reuse it.
+    if pgid is None or pid == pgid or Path(f"/proc/{pgid}").exists():
+        return False
+    ids = _proc_group_and_session(proc)
+    return ids is not None and pgid in ids
+
+
+def _kill_leftovers(launch: str, pgid: int | None) -> None:
+    """Kill every process *launch* started that is still running.
+
+    A command or coding client can start children in process groups of their own, and a server it
+    starts can outlive it, so killing its group misses both. Each still carries the launch in its
+    environment, and surviving members of a reaped leader's group or session still carry its
+    *pgid* even if they cleared their environment. Only Linux has /proc to find them in.
+    """
+    marker = f"{_LAUNCH_ENV}={launch}".encode()
+    self_pid = os.getpid()
+    for proc in Path("/proc").glob("[0-9]*"):
+        with suppress(OSError, ValueError):
+            pid = int(proc.name)
+            if pid == self_pid or not _matches_leftover(proc, pid, marker, pgid):
+                continue
+            pidfd = os.pidfd_open(pid)
+            try:
+                # Re-check after pinning the pidfd so a recycled PID is never signalled.
+                if _matches_leftover(proc, pid, marker, pgid):
+                    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+            finally:
+                os.close(pidfd)
+
+
+async def _stop_process_tree(process: asyncio.subprocess.Process | None, launch: str) -> None:
+    """Kill *process*'s group if it is still running, reap it, then kill any escaped leftovers.
+
+    On Linux, numeric ``os.killpg`` is only called while *process* is unreaped, and surviving
+    members of a reaped leader's group or session are killed through ``/proc`` and pidfd so a
+    recycled process group ID is never signalled. Off Linux (where ``/proc`` is absent),
+    ``os.killpg`` still runs after the leader is reaped.
+    """
+    pgid = None if process is None else process.pid
+    try:
+        if process is not None and process.returncode is None:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            await process.wait()
+        elif process is not None and sys.platform != "linux":
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+    finally:
+        _kill_leftovers(launch, pgid)
+
+
+async def run_subprocess(
+    argv: Sequence[str],
+    *,
+    cwd: Path,
+    env: Mapping[str, str],
+    deadline: float | None,
+    stdout: IO[bytes],
+    stderr: IO[bytes] | int,
+    stdin: IO[bytes] | None = None,
+) -> SubprocessOutcome:
+    """Run one subprocess in its own session until it exits or *deadline* passes.
+
+    A unique ``KINBY_LAUNCH`` marker tags every descendant, and teardown kills both the process
+    group and any escaped leftovers on exit, failure, timeout, or cancellation.
+    """
+    launch = uuid4().hex
+    started = monotonic()
+    process: asyncio.subprocess.Process | None = None
+    launched = False
+    timed_out = False
+    try:
+        async with asyncio.timeout_at(deadline):
+            launched = True
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    *argv,
+                    cwd=cwd,
+                    env=dict(env) | {_LAUNCH_ENV: launch},
+                    stdin=stdin,
+                    stdout=stdout,
+                    stderr=stderr,
+                    # Its own process group, so whatever the command starts is killed with it.
+                    start_new_session=True,
+                )
+            except (OSError, ValueError) as exc:
+                launched = False
+                return ProcessStartError(str(exc))
+            started = monotonic()
+            await process.wait()
+            # When launch crosses the deadline and the child has already exited, wait()
+            # returns without yielding and the timeout callback never fires.
+            if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                timed_out = True
+    except TimeoutError:
+        timed_out = True
+    finally:
+        if launched:
+            await _stop_process_tree(process, launch)
+    duration_ms = round((monotonic() - started) * 1000)
+    if timed_out:
+        return ProcessTimedOut(duration_ms=duration_ms)
+    assert process is not None and process.returncode is not None
+    return ProcessExited(returncode=process.returncode, duration_ms=duration_ms)
 
 
 def last_message(events: Sequence[Event]) -> str:
@@ -48,19 +209,21 @@ async def run_commands(
 ) -> StepResult:
     """Run each command in *workspace* without a shell. The first that exits non-zero fails.
 
-    A command still running when *timeout_seconds* pass is killed, and the step times out.
+    A command still running when *timeout_seconds* pass is killed with its process tree, and the
+    step times out.
     """
-    try:
-        async with asyncio.timeout(timeout_seconds):
-            for command in commands:
-                failed = await _run_command(command, workspace)
-                if failed is not None:
-                    return failed
-    except TimeoutError:
-        return StepResult(
-            ending=StepEnding.TIMED_OUT,
-            summary=f"The commands ran past the step's timeout of {timeout_seconds}s.",
-        )
+    deadline = (
+        None if timeout_seconds is None else asyncio.get_running_loop().time() + timeout_seconds
+    )
+    for command in commands:
+        if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+            return StepResult(
+                ending=StepEnding.TIMED_OUT,
+                summary=f"The commands ran past the step's timeout of {timeout_seconds}s.",
+            )
+        ended = await _run_command(command, workspace, deadline, timeout_seconds)
+        if ended is not None:
+            return ended
     return StepResult(ending=StepEnding.CLEAN, summary="Every command exited with code 0.")
 
 
@@ -161,27 +324,63 @@ def step_failed(reason: str, ended: StepResult | None = None) -> StepResult:
     )
 
 
-async def _run_command(command: str, workspace: Path) -> StepResult | None:
-    """Run one command to its end, and return the failed step result unless it exits with 0."""
+def _read_tail(output: IO[bytes]) -> str:
+    """The last ``_OUTPUT_TAIL`` characters of *output*, read with bounded memory."""
+    output.seek(0, os.SEEK_END)
+    size = output.tell()
+    start = max(0, size - _OUTPUT_TAIL_BYTES)
+    output.seek(start)
+    raw = output.read(_OUTPUT_TAIL_BYTES)
+    if start > 0:
+        # Drop leading UTF-8 continuation bytes so a mid-character seek does not add U+FFFD.
+        offset = 0
+        while offset < len(raw) and (raw[offset] & 0xC0) == 0x80:
+            offset += 1
+        raw = raw[offset:]
+    return raw.decode(errors="replace").strip()[-_OUTPUT_TAIL:]
+
+
+async def _run_command(
+    command: str, workspace: Path, deadline: float | None, timeout_seconds: int | None
+) -> StepResult | None:
+    """Run one command to its end, and return its step result unless it exits with 0."""
     try:
-        process = await asyncio.create_subprocess_exec(
-            *shlex.split(command),
+        argv = shlex.split(command)
+    except ValueError as exc:
+        return StepResult(ending=StepEnding.FAILED, summary=f'"{command}" could not start: {exc}')
+    if not argv:
+        return StepResult(
+            ending=StepEnding.FAILED, summary=f'"{command}" could not start: empty command'
+        )
+    # A file rather than a pipe: a background child can hold a pipe open after the command exits,
+    # and what a timed-out command wrote survives the kill.
+    with TemporaryFile() as output:
+        outcome = await run_subprocess(
+            argv,
             cwd=workspace,
-            stdout=asyncio.subprocess.PIPE,
+            env=os.environ,
+            deadline=deadline,
+            stdout=output,
             stderr=asyncio.subprocess.STDOUT,
         )
-    except (OSError, ValueError) as exc:
-        return StepResult(ending=StepEnding.FAILED, summary=f'"{command}" could not start: {exc}')
-    try:
-        output, _ = await process.communicate()
-    except asyncio.CancelledError:
-        process.kill()
-        await process.wait()
-        raise
-    if process.returncode != 0:
-        tail = output.decode(errors="replace").strip()[-_OUTPUT_TAIL:]
-        return StepResult(
-            ending=StepEnding.FAILED,
-            summary=f'"{command}" exited with code {process.returncode}.\n{tail}'.strip(),
-        )
-    return None
+        match outcome:
+            case ProcessStartError(message=message):
+                return StepResult(
+                    ending=StepEnding.FAILED, summary=f'"{command}" could not start: {message}'
+                )
+            case ProcessExited(returncode=0):
+                return None
+            case ProcessTimedOut():
+                tail = _read_tail(output)
+                return StepResult(
+                    ending=StepEnding.TIMED_OUT,
+                    summary=(
+                        f"The commands ran past the step's timeout of {timeout_seconds}s.\n{tail}"
+                    ).strip(),
+                )
+            case ProcessExited(returncode=code):
+                tail = _read_tail(output)
+                return StepResult(
+                    ending=StepEnding.FAILED,
+                    summary=f'"{command}" exited with code {code}.\n{tail}'.strip(),
+                )

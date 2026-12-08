@@ -75,6 +75,7 @@ steps:
       installs of its own.
     run:
       - { commands: setup }
+    timeout: 15m
   - id: implement
     kind: agent
     description: >-
@@ -151,6 +152,7 @@ steps:
       - { commands: setup }
       - { commands: checks }
     failed: { back: fix, max: 2 }
+    timeout: 30m
   - id: publish
     kind: code
     description: >-
