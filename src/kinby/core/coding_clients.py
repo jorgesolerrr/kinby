@@ -17,8 +17,6 @@ from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
-from time import monotonic
-from uuid import uuid4
 
 from kinby.contracts import (
     CodingClient,
@@ -33,7 +31,12 @@ from kinby.contracts import (
     UsageSource,
 )
 from kinby.core.session_recalls import session_environment
-from kinby.core.steps import LAUNCH_ENV, stop_process_tree
+from kinby.core.steps import (
+    ProcessExited,
+    ProcessStartError,
+    ProcessTimedOut,
+    run_subprocess,
+)
 from kinby.instance.layout import CLAUDE_DIR
 
 #: The API keys each client bills over its subscription login when both are set.
@@ -153,7 +156,6 @@ async def _run(
     """One run of *client*, killed at the event loop's *deadline*, and its error output."""
     # Files rather than pipes: a task the client leaves running can hold a pipe open, and what
     # a killed client wrote survives it.
-    launch = uuid4().hex
     with (
         TemporaryFile() as stdin,
         TemporaryFile() if transcript is None else transcript.open("w+b") as stdout,
@@ -161,42 +163,25 @@ async def _run(
     ):
         stdin.write(prompt.encode())
         stdin.seek(0)
-        started = monotonic()
-        timed_out = False
-        process: asyncio.subprocess.Process | None = None
-        launched = False
-        try:
-            async with asyncio.timeout_at(deadline):
-                launched = True
-                try:
-                    process = await asyncio.create_subprocess_exec(
-                        *_command(client, workspace, resume, model, effort),
-                        cwd=workspace,
-                        env=_environment(client, instance, state_dir, timeout_seconds)
-                        | ({} if origin is None else session_environment(origin, attempt))
-                        | {LAUNCH_ENV: launch},
-                        stdin=stdin,
-                        stdout=stdout,
-                        stderr=stderr,
-                        # Its own process group, so whatever the client starts is killed with it.
-                        start_new_session=True,
-                    )
-                except OSError as exc:
-                    launched = False
-                    ran = CodingRun(
-                        StepEnding.FAILED, f"{client} could not start: {exc}", None, None, None
-                    )
-                    return ran, ""
-                started = monotonic()
-                await process.wait()
-                if asyncio.get_running_loop().time() >= deadline:
-                    timed_out = True
-        except TimeoutError:
-            timed_out = True
-        finally:
-            if launched:
-                await stop_process_tree(process, launch)
-        duration_ms = round((monotonic() - started) * 1000)
+        outcome = await run_subprocess(
+            _command(client, workspace, resume, model, effort),
+            cwd=workspace,
+            env=_environment(client, instance, state_dir, timeout_seconds)
+            | ({} if origin is None else session_environment(origin, attempt)),
+            deadline=deadline,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+        )
+        if isinstance(outcome, ProcessStartError):
+            ran = CodingRun(
+                StepEnding.FAILED,
+                f"{client} could not start: {outcome.message}",
+                None,
+                None,
+                None,
+            )
+            return ran, ""
         stdout.seek(0)
         stderr.seek(0)
         output, errors = (
@@ -204,22 +189,25 @@ async def _run(
             stderr.read().decode(errors="replace"),
         )
     events = _json_events(output)
-    said, reported = (_claude if client is CodingClient.CLAUDE else _codex)(events, duration_ms)
+    said, reported = (_claude if client is CodingClient.CLAUDE else _codex)(
+        events, outcome.duration_ms
+    )
     ran = CodingRun(
         StepEnding.CLEAN, said, reported.session, reported, reported.session or _started(events)
     )
-    if timed_out:
-        reason = f"{client} ran past its {timeout_seconds}-second timeout and was killed."
-        return _ended(ran, StepEnding.TIMED_OUT, reason), errors
-    assert process is not None
-    if process.returncode == 0:
-        return ran, errors
-    if process.returncode is not None and process.returncode < 0:
-        reason = f"{client} was killed by signal {-process.returncode}."
-        return _ended(ran, StepEnding.FAILED, reason), errors
-    tail = errors.strip()[-_ERROR_TAIL:]
-    reason = f"{client} exited with code {process.returncode}.\n{tail}".strip()
-    return _ended(ran, StepEnding.FAILED, reason), errors
+    match outcome:
+        case ProcessTimedOut():
+            reason = f"{client} ran past its {timeout_seconds}-second timeout and was killed."
+            return _ended(ran, StepEnding.TIMED_OUT, reason), errors
+        case ProcessExited(returncode=0):
+            return ran, errors
+        case ProcessExited(returncode=code) if code < 0:
+            reason = f"{client} was killed by signal {-code}."
+            return _ended(ran, StepEnding.FAILED, reason), errors
+        case ProcessExited(returncode=code):
+            tail = errors.strip()[-_ERROR_TAIL:]
+            reason = f"{client} exited with code {code}.\n{tail}".strip()
+            return _ended(ran, StepEnding.FAILED, reason), errors
 
 
 def signed_in_clients(state_dir: Path) -> tuple[CodingClient, ...]:

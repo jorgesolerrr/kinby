@@ -520,6 +520,33 @@ def test_a_command_step_skips_output_reads_on_success_and_bounds_reads_on_failur
     assert sum(bytes_read) <= 64 * 1024
 
 
+@pytest.mark.parametrize(("exit_code", "expected"), [(0, StepEnding.CLEAN), (3, StepEnding.FAILED)])
+def test_a_command_step_kills_same_group_children_without_the_launch_env(
+    tmp_path, exit_code, expected
+):
+    workbench = _workbench(tmp_path, None)
+    run_id = uuid4()
+    child = _sleeper_script("child.pid")
+    parent = (
+        "import pathlib, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}], env={{}})\n"
+        "while not pathlib.Path('child.pid').exists():\n"
+        "    time.sleep(0.01)\n"
+        f"sys.exit({exit_code})\n"
+    )
+    step = CommandStepRun(run=[f"{shlex.quote(sys.executable)} -c {shlex.quote(parent)}"])
+
+    result = asyncio.run(asyncio.wait_for(workbench.run(_command(run_id, step, PLAIN)), 10))
+    child_pid = int((_run_folder(tmp_path, run_id) / "child.pid").read_text())
+
+    try:
+        assert result.ending is expected
+        assert _process_ended(child_pid)
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(child_pid, signal.SIGKILL)
+
+
 def test_a_clean_command_step_does_not_signal_its_reaped_process_group(tmp_path, monkeypatch):
     workbench = _workbench(tmp_path, None)
     signalled: list[int] = []
