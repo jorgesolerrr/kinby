@@ -655,7 +655,7 @@ def _notices(
 
 
 def _zero_recalls(
-    answer: StatsGetResult | Uncounted,
+    answer: StatsGetResult,
     lines: Iterable[tuple[Line, str, list[FactoryRun]]],
     recalled: Collection[UUID],
 ) -> list[ZeroRecall]:
@@ -663,7 +663,7 @@ def _zero_recalls(
     one when enough own turns recalled no fact, and one for each of its *lines*, given with its
     workbench's name and its runs in those hours, when enough runs recalled none. *recalled* holds
     the runs that recalled a fact in any instance."""
-    if isinstance(answer, Uncounted) or answer.recall is None or answer.recall.facts == 0:
+    if answer.recall is None or answer.recall.facts == 0:
         return []
     recall = answer.recall
     notices: list[ZeroRecall] = []
@@ -1094,7 +1094,10 @@ class Hub:
             raise
 
     def close(self) -> None:
-        """Release this directory so another process can own it."""
+        """Stop background sweeps and release this directory so another process can own it."""
+        if self._recall_sweep is not None:
+            self._recall_sweep.cancel()
+            self._recall_sweep = None
         self.registry.close()
         self._directory_lock.close()
 
@@ -3497,8 +3500,9 @@ class Hub:
     async def sweep_recall(self) -> None:
         """Ask every running instance for its last 24 hours, hold a zero-recall notice for each
         one whose own turns recalled no fact, and for each line it owns whose factory runs
-        recalled none, and notify each once a UTC day while it holds. A notice the sweep no
-        longer finds clears. Nothing is stored (ADR 0063, ADR 0138)."""
+        recalled none, and notify each once a UTC day while it holds. A notice clears once a
+        reply no longer finds it or the instance stops; an unreadable instance keeps its
+        previous notices. Nothing is stored (ADR 0063, ADR 0138)."""
         now = self._clock()
         since = now - timedelta(hours=24)
         answers = await self._answers(StatsGetCommand(since=since, until=now))
@@ -3527,18 +3531,26 @@ class Hub:
             for run in answer.runs or []
             if run.recalled_fact
         }
-        self._zero_recalls = {
-            instance_id: notices
-            for instance_id, answer in answers.items()
-            if (
-                notices := _zero_recalls(
-                    answer,
-                    [owned for owned in lines if owned[0].owner_id == instance_id],
-                    recalled,
-                )
-            )
-        }
-        for instance_id, notices in self._zero_recalls.items():
+        previous = self._zero_recalls
+        updated: dict[UUID, list[ZeroRecall]] = {}
+        observed: list[tuple[UUID, list[ZeroRecall]]] = []
+        for instance_id, answer in answers.items():
+            match answer:
+                case Uncounted.UNREACHABLE:
+                    if kept := previous.get(instance_id):
+                        updated[instance_id] = kept
+                case StatsGetResult():
+                    if notices := _zero_recalls(
+                        answer,
+                        [owned for owned in lines if owned[0].owner_id == instance_id],
+                        recalled,
+                    ):
+                        updated[instance_id] = notices
+                        observed.append((instance_id, notices))
+                case Uncounted.SKIPPED | Uncounted.OUTDATED:
+                    pass
+        self._zero_recalls = updated
+        for instance_id, notices in observed:
             for notice in notices:
                 # One read dates both the key and the notification, so midnight cannot fall between.
                 raised_at = self._clock()
@@ -4603,12 +4615,23 @@ class Hub:
     async def _usage(
         self, record: ManagedInstance, command: StatsGetCommand
     ) -> StatsGetResult | Uncounted:
-        """A slow instance counts as unreachable, so it cannot hold up the others."""
+        """A slow or unreadable instance counts as unreachable, so it cannot hold up the others."""
         try:
             async with asyncio.timeout(STATS_SECONDS):
-                if (await self._runtime.status(record.runtime_id)).state != "running":
-                    return Uncounted.SKIPPED
-                return await self._control.stats(await self._endpoint(record), command)
+                try:
+                    if (await self._runtime.status(record.runtime_id)).state != "running":
+                        return Uncounted.SKIPPED
+                    endpoint = await self._endpoint(record)
+                except ControlUnreachable, TimeoutError:
+                    return Uncounted.UNREACHABLE
+                except Exception as exc:
+                    _logger.warning(
+                        "Could not read runtime state of instance %s: %s",
+                        record.instance_id,
+                        exc,
+                    )
+                    return Uncounted.UNREACHABLE
+                return await self._control.stats(endpoint, command)
         except ControlUnreachable, TimeoutError:
             return Uncounted.UNREACHABLE
         except IncompatibleLifecycleEndpoint as exc:

@@ -3,6 +3,7 @@ environment without the hub route it holds, or own turns or a line's factory run
 fact all day."""
 
 import asyncio
+import logging
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,10 +11,12 @@ from uuid import UUID, uuid4
 
 import pytest
 
+import kinby.hub.service as hub_service
 from kinby.cli.client import ContractClient
 from kinby.contracts import (
     INSTANCE_LIST,
     INSTANCE_REMOVE,
+    INSTANCE_STOP,
     INSTANCE_UPDATE,
     NOTIFICATION_LIST,
     ApiUse,
@@ -23,6 +26,7 @@ from kinby.contracts import (
     InstanceListResult,
     InstanceNotice,
     InstanceRemoveCommand,
+    InstanceStopCommand,
     InstanceUpdateCommand,
     LifecycleOperationResult,
     Line,
@@ -37,11 +41,12 @@ from kinby.contracts import (
     ZeroRecall,
 )
 from kinby.core.stats import stats_summary
-from kinby.hub import Hub
+from kinby.hub import ControlEndpoint, ControlUnreachable, Hub, RuntimeStatus
 from kinby.hub.channels import ChannelNotification
 from tests.test_hub import (
     FakeControl,
     FakeImages,
+    FakeRuntime,
     created_instance,
     finished_operation,
     hub_at,
@@ -357,16 +362,117 @@ def test_the_hub_sweeps_recall_once_it_recovers_and_notifies_through_a_channel(t
         control.usage[f"http://kinby-{alice}:8787"] = _recall(5)
 
         await hub.recover()
-        await until(lambda: any(sent.title == "Zero recall" for sent in service.attempts))
+        sent = (await next_sent(service)).notification
 
         assert control.stats_asked[0] == StatsGetCommand(
             since=time.now - timedelta(hours=24), until=time.now
         )
         assert await _notices_of(client, alice) == [ZERO_RECALL]
-        [sent] = [sent for sent in service.attempts if sent.title == "Zero recall"]
+        assert sent.title == "Zero recall"
         assert sent.header == "alice · Instance notice"
         assert sent.text.startswith("None of the 5 own turns in the last 24")
         assert sent.link == f"{PUBLIC_URL}/instances/{alice}/stats"
+        hub.close()
+
+    asyncio.run(scenario())
+
+
+def test_closing_the_hub_cancels_the_hourly_recall_sweep(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setattr(hub_service, "_RECALL_SWEEP_SECONDS", 0)
+
+    class _SignallingControl(FakeControl):
+        def __init__(self) -> None:
+            super().__init__()
+            self.swept = asyncio.Event()
+
+        async def stats(
+            self, endpoint: ControlEndpoint, command: StatsGetCommand
+        ) -> StatsGetResult:
+            self.swept.set()
+            return await super().stats(endpoint, command)
+
+    async def scenario() -> None:
+        control, time = _SignallingControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        control.usage[f"http://kinby-{alice}:8787"] = _recall(0)
+
+        await hub.recover()
+        await asyncio.wait_for(control.swept.wait(), timeout=5)
+        hub.close()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        assert len(control.stats_asked) == 1
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(scenario())
+
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def test_a_runtime_error_on_one_instance_does_not_block_other_recall_notices(tmp_path):
+    class _FailingRuntime(FakeRuntime):
+        def __init__(self) -> None:
+            super().__init__()
+            self.failing: set[str] = set()
+
+        async def status(self, instance_id: str) -> RuntimeStatus:
+            if instance_id in self.failing:
+                raise RuntimeError("container vanished during reload")
+            return await super().status(instance_id)
+
+    async def scenario() -> None:
+        runtime, control, time = _FailingRuntime(), FakeControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time, runtime=runtime)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        bob = (await started_instance(client, hub, name="bob")).instance_id
+        bob_record = hub.registry.instance(bob)
+        assert bob_record is not None
+        runtime.failing.add(bob_record.runtime_id)
+        control.usage[f"http://kinby-{alice}:8787"] = _recall(5)
+
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == [ZERO_RECALL]
+        assert await _notified(client, alice) == [
+            ("Zero recall", f"{PUBLIC_URL}/instances/{alice}/stats")
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_a_transient_unreachable_sweep_keeps_an_active_notice_until_recovery_or_stop(tmp_path):
+    async def scenario() -> None:
+        control, time = FakeControl(), FakeTime()
+        hub = _recall_hub(tmp_path, control, time)
+        client = hub_client(hub)
+        alice = (await started_instance(client, hub)).instance_id
+        address = f"http://kinby-{alice}:8787"
+        control.usage[address] = _recall(5)
+        notice = ("Zero recall", f"{PUBLIC_URL}/instances/{alice}/stats")
+
+        await hub.sweep_recall()
+        assert await _notices_of(client, alice) == [ZERO_RECALL]
+        assert await _notified(client, alice) == [notice]
+
+        control.usage[address] = ControlUnreachable("timed out")
+        time.now += timedelta(days=1)
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == [ZERO_RECALL]
+        assert await _notified(client, alice) == [notice]
+
+        stopped = await client.call(INSTANCE_STOP, InstanceStopCommand(instance_id=alice))
+        assert isinstance(stopped, LifecycleOperationResult)
+        assert (await finished_operation(client, stopped)).state is OperationState.SUCCEEDED
+        await hub.sweep_recall()
+
+        assert await _notices_of(client, alice) == []
 
     asyncio.run(scenario())
 

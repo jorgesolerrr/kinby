@@ -299,12 +299,9 @@ def work_recall(
             for node in payload.nodes:
                 first_recalls.setdefault(node, event.timestamp)
 
-    in_range = [done for done in work.values() if time_range.includes(done.at)]
-    turns = [
-        done
-        for unit, done in work.items()
-        if isinstance(unit, TurnKey) and time_range.includes(done.at)
-    ]
+    in_range_work = [(unit, done) for unit, done in work.items() if time_range.includes(done.at)]
+    in_range = [done for _, done in in_range_work]
+    turns = [done for unit, done in in_range_work if isinstance(unit, TurnKey)]
 
     def never_recalled(before: datetime | None = None) -> list[LiveFact]:
         return [
