@@ -2,7 +2,6 @@
 
 import shutil
 import tempfile
-import tomllib
 from enum import StrEnum
 from pathlib import Path
 from uuid import UUID
@@ -13,11 +12,10 @@ from pydantic.dataclasses import dataclass
 from evals.memory.turns import (
     EvalModelFactory,
     MemoryTurn,
-    last_started_turn,
-    memory_token_estimate,
+    load_case,
     run_turns,
+    started_turns,
 )
-from kinby.contracts import TurnStarted
 from kinby.memory import GraphStore
 from kinby.memory.quote import quoted
 
@@ -56,9 +54,7 @@ _PREFERENCE_CASE = TypeAdapter(PreferenceCase)
 
 
 def load_preference_case(case_path: Path) -> PreferenceCase:
-    return _PREFERENCE_CASE.validate_python(
-        tomllib.loads((case_path / "case.toml").read_text(encoding="utf-8"))
-    )
+    return load_case(case_path, _PREFERENCE_CASE)
 
 
 async def run_preference(
@@ -76,13 +72,14 @@ async def run_preference(
     with tempfile.TemporaryDirectory(prefix="kinby-preference-eval-") as temporary:
         instance_path = Path(temporary) / "instance"
         shutil.copytree(case_path / "instance", instance_path)
-        events, answer = await run_turns(instance_path, turns, model_factory)
-        [first, *_] = [event for event in events if isinstance(event.payload, TurnStarted)]
+        ran = await run_turns(instance_path, turns, model_factory)
+        stated = arm is PreferenceArm.REAL and _stated(
+            case, GraphStore(instance_path), started_turns(ran.events)[0].thread_id
+        )
         return PreferenceRun(
-            answer=answer,
-            stated=arm is PreferenceArm.REAL
-            and _stated(case, GraphStore(instance_path), first.thread_id),
-            memory_tokens=memory_token_estimate(instance_path, events, last_started_turn(events)),
+            answer=ran.answer,
+            stated=stated,
+            memory_tokens=ran.memory_tokens,
         )
 
 

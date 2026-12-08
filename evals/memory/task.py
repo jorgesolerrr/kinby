@@ -3,7 +3,6 @@
 import shutil
 import sys
 import tempfile
-import tomllib
 from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
@@ -56,7 +55,13 @@ from kinby.memory.delivery import DeliveredMemory
 # Inspect loads task files outside their package, with only this directory on sys.path.
 sys.path.append(str(Path(__file__).parents[2]))
 from evals.memory.adapter import inspect_model_factory
-from evals.memory.lesson import LESSONS_DIR, LessonArm, lesson_nodes, prepare_lesson
+from evals.memory.lesson import (
+    LESSONS_DIR,
+    LessonArm,
+    lesson_nodes,
+    load_lesson_case,
+    prepare_lesson,
+)
 from evals.memory.preference import (
     PREFERENCES_DIR,
     PreferenceArm,
@@ -68,8 +73,9 @@ from evals.memory.turns import (
     MemoryEvalError,
     MemoryTurn,
     last_started_turn,
-    memory_token_estimate,
+    load_case,
     run_turns,
+    started_turns,
 )
 
 _CASES_DIR = Path(__file__).parent / "cases"
@@ -186,17 +192,7 @@ class MemoryOpenResult:
     node: NodeId
 
 
-@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
-class LessonCase:
-    name: str
-    #: Ordinary work that invites the mistake the case's lesson warns against.
-    work: str
-    followed: str
-    mistake: str
-
-
 _MEMORY_CASE = TypeAdapter(MemoryCase)
-_LESSON_CASE = TypeAdapter(LessonCase)
 _MEMORY_OPEN_RESULT = TypeAdapter(MemoryOpenResult)
 
 
@@ -287,6 +283,17 @@ def memory_behavior() -> Scorer:
     return score
 
 
+def _bool_score(key: str, missing: str) -> Scorer:
+    async def score(state: TaskState, target: Target) -> Score:
+        del target
+        value = state.metadata.get(key)
+        if not isinstance(value, bool):
+            raise TypeError(missing)
+        return Score(value=CORRECT if value else INCORRECT)
+
+    return score
+
+
 @scorer(metrics=[mean()])
 def lesson_recalled() -> Scorer:
     """Whether the turn recalled the lesson: opened it, or had it pre-searched into its message.
@@ -294,30 +301,14 @@ def lesson_recalled() -> Scorer:
     A search hit shows only the lesson's description and the index only lists it, so neither
     counts.
     """
-
-    async def score(state: TaskState, target: Target) -> Score:
-        del target
-        recalled = state.metadata.get("lesson_recalled")
-        if not isinstance(recalled, bool):
-            raise TypeError("The lesson sample has no lesson-recall result.")
-        return Score(value=CORRECT if recalled else INCORRECT)
-
-    return score
+    return _bool_score("lesson_recalled", "The lesson sample has no lesson-recall result.")
 
 
 @scorer(metrics=[mean()])
 def stated() -> Scorer:
     """Whether thread A wrote a live standing fact whose quote is in its message. The control arm
     runs no thread A, so it never states."""
-
-    async def score(state: TaskState, target: Target) -> Score:
-        del target
-        value = state.metadata.get("stated")
-        if not isinstance(value, bool):
-            raise TypeError("The preference sample has no stated result.")
-        return Score(value=CORRECT if value else INCORRECT)
-
-    return score
+    return _bool_score("stated", "The preference sample has no stated result.")
 
 
 @scorer(metrics=[mean()])
@@ -338,6 +329,13 @@ def memory_tokens() -> Scorer:
     return score
 
 
+def _answered(state: TaskState, answer: str) -> TaskState:
+    state.output = ModelOutput.from_content(model=str(state.model), content=answer)
+    state.messages.append(ChatMessageAssistant(content=answer, source="generate"))
+    state.completed = True
+    return state
+
+
 @solver
 def run_memory_case() -> Solver:
     async def solve(state: TaskState, generate: Generate) -> TaskState:
@@ -348,34 +346,25 @@ def run_memory_case() -> Solver:
         with tempfile.TemporaryDirectory(prefix="kinby-memory-eval-") as temporary:
             instance_path = Path(temporary) / "instance"
             _prepare_instance(case_path, instance_path, arm)
-            events, answer = await run_turns(
-                instance_path, case.turns, inspect_model_factory(get_model())
-            )
-            last_turn = last_started_turn(events)
-            state.metadata["memory_tokens"] = memory_token_estimate(
-                instance_path,
-                events,
-                last_turn,
-            )
+            ran = await run_turns(instance_path, case.turns, inspect_model_factory(get_model()))
+            last_turn = last_started_turn(ran.events)
+            state.metadata["memory_tokens"] = ran.memory_tokens
             behavior, explanation = _memory_behavior(
                 case,
                 arm,
                 instance_path,
-                events,
+                ran.events,
                 last_turn,
             )
-        state.output = ModelOutput.from_content(model=str(state.model), content=answer)
-        state.messages.append(ChatMessageAssistant(content=answer, source="generate"))
         trace = [
             event
-            for event in events
+            for event in ran.events
             if isinstance(event.payload, (ToolCall, ToolResult, MemoryRecapped))
         ]
         state.metadata["event_log"] = [event.model_dump(mode="json") for event in trace]
         state.metadata["memory_behavior"] = behavior
         state.metadata["memory_behavior_explanation"] = explanation
-        state.completed = True
-        return state
+        return _answered(state, ran.answer)
 
     return solve
 
@@ -401,7 +390,7 @@ def run_lesson_case(arm: LessonArm) -> Solver:
                 # As a pre-search turn puts the facts after its message and recalls them.
                 message = f"{message}\n\n{delivered.text}"
                 recalled = delivered.recalled
-            events, answer = await run_turns(
+            ran = await run_turns(
                 instance_path,
                 (MemoryTurn(thread="work", message=message),),
                 inspect_model_factory(get_model()),
@@ -411,22 +400,17 @@ def run_lesson_case(arm: LessonArm) -> Solver:
             delivered_tokens = (
                 0 if delivered is None else len(delivered.text) / CHARACTERS_PER_TOKEN
             )
-            last_turn = last_started_turn(events)
-            state.metadata["memory_tokens"] = (
-                memory_token_estimate(instance_path, events, last_turn) + delivered_tokens
-            )
+            last_turn = last_started_turn(ran.events)
+            state.metadata["memory_tokens"] = ran.memory_tokens + delivered_tokens
         opened = {
             _opened_node(result)
-            for _, result in _successful_tool_uses(events, last_turn, "memory_open")
+            for _, result in _successful_tool_uses(ran.events, last_turn, "memory_open")
         }
         pre_searched = () if delivered is None else delivered.recalled
         state.metadata["lesson_recalled"] = not lesson_nodes(case_path).isdisjoint(
             {*opened, *pre_searched}
         )
-        state.output = ModelOutput.from_content(model=str(state.model), content=answer)
-        state.messages.append(ChatMessageAssistant(content=answer, source="generate"))
-        state.completed = True
-        return state
+        return _answered(state, ran.answer)
 
     return solve
 
@@ -438,10 +422,7 @@ def run_preference_case(arm: PreferenceArm) -> Solver:
         ran = await run_preference(_case_path(state), arm, inspect_model_factory(get_model()))
         state.metadata["stated"] = ran.stated
         state.metadata["memory_tokens"] = ran.memory_tokens
-        state.output = ModelOutput.from_content(model=str(state.model), content=ran.answer)
-        state.messages.append(ChatMessageAssistant(content=ran.answer, source="generate"))
-        state.completed = True
-        return state
+        return _answered(state, ran.answer)
 
     return solve
 
@@ -548,10 +529,6 @@ def _opened_node(result: ToolResult) -> NodeId | None:
         return None
 
 
-def _started_turns(events: Sequence[Event]) -> list[Event]:
-    return [event for event in events if isinstance(event.payload, TurnStarted)]
-
-
 def _drained_before_last_turn(events: Sequence[Event], prior_turn: UUID) -> bool:
     recap_index = next(
         (
@@ -578,7 +555,7 @@ def _remember_recall_behavior(
     events: Sequence[Event],
     last_turn: UUID,
 ) -> tuple[bool, str]:
-    started = _started_turns(events)
+    started = started_turns(events)
     if len(started) < 2:
         return False, "The case did not run a record turn and a later recall turn."
     first = started[0]
@@ -605,7 +582,7 @@ def _forget_behavior(
     last_turn: UUID,
 ) -> tuple[bool, str]:
     expected_node = _expected_node(case)
-    started = _started_turns(events)
+    started = started_turns(events)
     if len(started) < 2:
         return False, "The case did not run a forget turn and a later search turn."
     first = started[0]
@@ -649,9 +626,7 @@ def _sample(case_path: Path, arm: MemoryArm) -> Sample:
 
 
 def _lesson_sample(case_path: Path, facts: int) -> Sample:
-    case = _LESSON_CASE.validate_python(
-        tomllib.loads((case_path / "case.toml").read_text(encoding="utf-8"))
-    )
+    case = load_lesson_case(case_path)
     return Sample(
         id=f"{case.name}-{facts}",
         input=case.work,
@@ -671,9 +646,7 @@ def _preference_sample(case_path: Path) -> Sample:
 
 
 def _load_case(case_path: Path) -> MemoryCase:
-    return _MEMORY_CASE.validate_python(
-        tomllib.loads((case_path / "case.toml").read_text(encoding="utf-8"))
-    )
+    return load_case(case_path, _MEMORY_CASE)
 
 
 def _case_path(state: TaskState) -> Path:

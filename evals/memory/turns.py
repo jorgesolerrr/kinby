@@ -1,13 +1,14 @@
 """Run memory eval turns through kinby's dispatcher, outside Inspect so tests can script them."""
 
 import asyncio
+import tomllib
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
 from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, TypeAdapter
 from pydantic.dataclasses import dataclass
 
 from kinby.cli.client import ContractClient
@@ -47,6 +48,7 @@ from kinby.memory.recap import RecapModel
 CHARACTERS_PER_TOKEN = 4
 _SCOPES = tuple(Scope)
 _DENIAL = "Nobody answers approvals in this eval."
+_DENY_TIMEOUT_SECONDS = 5
 
 
 class EvalModel(ChatModel, RecapModel, Protocol):
@@ -66,21 +68,36 @@ class MemoryTurn:
     message: str
 
 
+@dataclass(frozen=True)
+class TurnsRun:
+    events: list[Event]
+    answer: str
+    #: The last turn's memory tokens, counting the profile and standing facts it started with.
+    memory_tokens: float
+
+
+def load_case[T](case_path: Path, adapter: TypeAdapter[T]) -> T:
+    return adapter.validate_python(
+        tomllib.loads((case_path / "case.toml").read_text(encoding="utf-8"))
+    )
+
+
 async def run_turns(
     instance_path: Path,
     turns: Sequence[MemoryTurn],
     model_factory: EvalModelFactory,
     memory_delivery: MemoryDelivery = MemoryDelivery.NONE,
     recalled: tuple[NodeId, ...] = (),
-) -> tuple[list[Event], str]:
+) -> TurnsRun:
     """Run *turns* in order, each recalling the *recalled* facts its message brings, draining the
     recap after each, and denying every approval a turn asks for."""
     instance = load_instance(instance_path)
     event_log = EventLog(instance.manifest.state_dir)
+    graph = GraphStore(instance.path)
     runner = LangGraphRunner(instance, model_factory=model_factory, memory_delivery=memory_delivery)
     recap = RecapWriter(
         event_log,
-        GraphStore(instance.path),
+        graph,
         instance,
         model_factory=model_factory,
     )
@@ -95,7 +112,11 @@ async def run_turns(
         ),
     )
     client = ContractClient(dispatcher.dispatch, dispatcher.subscribe, _SCOPES)
+    profile_path = instance_path / MEMORY_DIR / PROFILE_NAME
     threads: dict[str, UUID] = {}
+    last_turn: UUID | None = None
+    last_profile = ""
+    last_standing = ""
     answer = ""
     for case_turn in turns:
         thread_id = threads.get(case_turn.thread)
@@ -108,13 +129,24 @@ async def run_turns(
                 raise MemoryEvalError(f"Could not create eval thread: {created}")
             thread_id = created.id
             threads[case_turn.thread] = thread_id
-        answer = await _run_turn(client, event_log, thread_id, case_turn.message, recalled)
+        # Snapshot before the turn starts, as prepare_for_turn freezes both for its system prompt.
+        last_profile = profile_path.read_text(encoding="utf-8").strip("\r\n")
+        last_standing = standing_facts(graph).section or ""
+        last_turn, answer = await _run_turn(
+            client, event_log, thread_id, case_turn.message, recalled
+        )
         await recap.drain()
     events = sorted(
         (event for thread_id in threads.values() for event in event_log.thread_events(thread_id)),
         key=lambda event: event.timestamp,
     )
-    return events, answer
+    if last_turn is None:
+        raise MemoryEvalError("The memory eval recorded no started turn.")
+    return TurnsRun(
+        events=events,
+        answer=answer,
+        memory_tokens=_memory_token_estimate(events, last_turn, last_profile, last_standing),
+    )
 
 
 async def _run_turn(
@@ -123,7 +155,7 @@ async def _run_turn(
     thread_id: UUID,
     message: str,
     recalled: tuple[NodeId, ...],
-) -> str:
+) -> tuple[UUID, str]:
     accepted = await client.call(
         THREAD_TURN_START,
         ThreadTurnStartCommand(thread_id=thread_id, message=message),
@@ -151,7 +183,7 @@ async def _run_turn(
             elif isinstance(item.payload, ApprovalRequested):
                 await _deny(client, thread_id, item.payload.approval_id)
             elif isinstance(item.payload, TurnCompleted):
-                return "".join(answer)
+                return accepted.turn_id, "".join(answer)
             elif isinstance(item.payload, TurnFailed):
                 raise MemoryEvalError(f"Eval turn failed: {item.payload.message}")
             elif isinstance(item.payload, TurnInterrupted):
@@ -166,27 +198,35 @@ async def _deny(client: ContractClient, thread_id: UUID, approval_id: UUID) -> N
         decision=ApprovalDecision.DENY,
         reason=_DENIAL,
     )
-    while isinstance(denied := await client.call(THREAD_APPROVAL_RESPOND, command), ErrorEnvelope):
-        # The turn that asked may still be parking.
-        if denied.code is not ErrorCode.THREAD_BUSY:
-            raise MemoryEvalError(f"Could not deny an eval approval: {denied.message}")
-        await asyncio.sleep(0.01)
+    try:
+        async with asyncio.timeout(_DENY_TIMEOUT_SECONDS):
+            while isinstance(
+                denied := await client.call(THREAD_APPROVAL_RESPOND, command), ErrorEnvelope
+            ):
+                # The turn that asked may still be parking.
+                if denied.code is not ErrorCode.THREAD_BUSY:
+                    raise MemoryEvalError(f"Could not deny an eval approval: {denied.message}")
+                await asyncio.sleep(0.01)
+    except TimeoutError as error:
+        raise MemoryEvalError("Timed out waiting to deny an eval approval.") from error
+
+
+def started_turns(events: Sequence[Event]) -> list[Event]:
+    return [event for event in events if isinstance(event.payload, TurnStarted)]
 
 
 def last_started_turn(events: Sequence[Event]) -> UUID:
-    turn_id = next(
-        (event.turn_id for event in reversed(events) if isinstance(event.payload, TurnStarted)),
-        None,
-    )
-    if turn_id is None:
+    started = started_turns(events)
+    if not started:
         raise MemoryEvalError("The memory eval recorded no started turn.")
-    return turn_id
+    return started[-1].turn_id
 
 
-def memory_token_estimate(
-    instance_path: Path,
+def _memory_token_estimate(
     events: Sequence[Event],
     turn_id: UUID,
+    profile: str,
+    standing: str,
 ) -> float:
     record = next(
         (record for record in turn_metrics(events).records if record.turn_id == turn_id),
@@ -194,8 +234,5 @@ def memory_token_estimate(
     )
     if record is None:
         raise MemoryEvalError("The memory eval recorded no closed turn metrics.")
-    profile_path = instance_path / MEMORY_DIR / PROFILE_NAME
-    profile = profile_path.read_text(encoding="utf-8").strip("\r\n")
     # The runtime counts neither without a tokenizer, and the eval runs without one.
-    standing = standing_facts(GraphStore(instance_path)).section or ""
     return record.memory_tokens + (len(profile) + len(standing)) / CHARACTERS_PER_TOKEN

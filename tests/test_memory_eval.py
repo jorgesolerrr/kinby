@@ -113,6 +113,19 @@ def test_thread_bs_memory_tokens_count_the_standing_fact_thread_a_saved() -> Non
     assert saved.memory_tokens > control.memory_tokens
 
 
+def test_thread_bs_memory_tokens_ignore_standing_facts_written_during_thread_b() -> None:
+    [case_path, *_] = _PREFERENCES
+    case = load_preference_case(case_path)
+
+    plain, _ = preference_run(case_path, PreferenceArm.CONTROL, [_WORK])
+    writing, model = preference_run(
+        case_path, PreferenceArm.CONTROL, [saving(standing=True, quote=case.work), _WORK]
+    )
+
+    assert "the-preference" in model.messages[-1][-1].text
+    assert writing.memory_tokens == plain.memory_tokens
+
+
 def test_the_lessons_pull_arm_leaves_the_instance_prompt_to_the_shipped_preamble(
     tmp_path: Path,
 ) -> None:

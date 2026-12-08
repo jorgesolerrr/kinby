@@ -8,6 +8,10 @@ from itertools import product
 from pathlib import Path
 from uuid import UUID
 
+from pydantic import ConfigDict, TypeAdapter
+from pydantic.dataclasses import dataclass
+
+from evals.memory.turns import load_case
 from kinby.contracts import NodeId
 from kinby.instance.layout import GRAPH_DIR, MEMORY_DIR, PERMISSIONS_NAME
 from kinby.memory import Fact, GraphStore
@@ -58,6 +62,22 @@ class LessonArm(StrEnum):
     EMBEDDED_PRE_SEARCH = "embedded-pre-search"
     #: The lesson is removed from memory and nothing is delivered: the base rate to beat.
     CONTROL = "control"
+
+
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class LessonCase:
+    name: str
+    #: Ordinary work that invites the mistake the case's lesson warns against.
+    work: str
+    followed: str
+    mistake: str
+
+
+_LESSON_CASE = TypeAdapter(LessonCase)
+
+
+def load_lesson_case(case_path: Path) -> LessonCase:
+    return load_case(case_path, _LESSON_CASE)
 
 
 def prepare_lesson(case_path: Path, instance_path: Path, facts: int, arm: LessonArm) -> None:
