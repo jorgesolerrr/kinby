@@ -184,6 +184,7 @@ from kinby.plugins.errors import exception_message
 from kinby.plugins.hub_browser import HubBrowser
 from kinby.plugins.hub_memory import owner_memory_tools
 from kinby.plugins.instance_tools import routine_config_file
+from kinby.plugins.intake import run_line_intake
 from kinby.plugins.listed_tools import record_authored_tools
 from kinby.plugins.mcp import McpTools, mcp_tool_states, mcp_tools
 from kinby.plugins.notify import (
@@ -1222,7 +1223,9 @@ class LangGraphRunner:
                 )
                 if output is None:
                     return TurnOutcome(
-                        outcome=CompletionOutcome.NO_WORK, price=self._price(turn.model)
+                        outcome=CompletionOutcome.NO_WORK,
+                        price=self._price(turn.model),
+                        intake=code_step is run_line_intake,
                     )
                 payload = output
             elif delivery_body is not None:

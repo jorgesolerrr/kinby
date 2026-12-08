@@ -377,10 +377,7 @@ class Scheduler:
     async def _fire(self, routine: Routine, trigger: RoutineTrigger) -> AcceptedResult:
         now = self._clock()
         origin = RoutineOrigin(
-            name=routine.name,
-            trigger=trigger,
-            dreaming_stage=routine.is_dreaming_stage,
-            intake=routine.is_intake,
+            name=routine.name, trigger=trigger, dreaming_stage=routine.is_dreaming_stage
         )
         self._turns.require_available()
         self._turns.require_routine_idle(routine.name, "run")
@@ -474,15 +471,12 @@ class Scheduler:
             elif delivery is not None and (
                 scheduled is None or delivery.delivery.received_at <= scheduled[0]
             ):
-                target = next(
-                    (routine for routine in routines if routine.name == delivery.origin.name), None
+                stage = any(
+                    routine.name == delivery.origin.name and routine.is_dreaming_stage
+                    for routine in routines
                 )
                 origin = delivery.origin.model_copy(
-                    update={
-                        "trigger": RoutineTrigger.SIGNAL,
-                        "dreaming_stage": target is not None and target.is_dreaming_stage,
-                        "intake": target is not None and target.is_intake,
-                    }
+                    update={"trigger": RoutineTrigger.SIGNAL, "dreaming_stage": stage}
                 )
                 firing = self._start(delivery, origin)
             elif scheduled is not None:

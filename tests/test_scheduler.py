@@ -46,7 +46,6 @@ from kinby.core.snapshots import SnapshotBoundary, snapshot_ref
 from kinby.core.turns import TurnOutcome
 from kinby.instance import FeedbackPolicy, ManifestError, load_instance
 from kinby.instance.schema import manifest_schema
-from kinby.plugins.hub import HUB_SCOPES_VARIABLE, HUB_URL_VARIABLE
 from tests.helpers import (
     FakeSnapshotStore,
     cannot_restore,
@@ -1298,10 +1297,8 @@ def test_a_completed_intake_firing_resets_the_failure_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signalled: bool
 ) -> None:
     async def scenario() -> None:
-        frontmatter = "description: Intake\nrun: run_line_intake"
+        frontmatter = "description: Intake"
         if signalled:
-            monkeypatch.setenv(HUB_URL_VARIABLE, "http://hub.test")
-            monkeypatch.setenv(HUB_SCOPES_VARIABLE, Scope.LINE_INTAKE.value)
             monkeypatch.setenv("SIGNAL_SECRET", "secret")
             frontmatter += "\nsignal:\n  secret: SIGNAL_SECRET"
         instance = instance_at(tmp_path)
@@ -1323,7 +1320,7 @@ def test_a_completed_intake_firing_resets_the_failure_count(
 
         for _ in range(9):
             await fire(CodeStepFailed("workbench restarting"))
-        listed = await fire(TurnOutcome(outcome=CompletionOutcome.NO_WORK))
+        listed = await fire(TurnOutcome(outcome=CompletionOutcome.NO_WORK, intake=True))
         assert listed.last_run is not None and listed.last_run.outcome == "no-work"
         assert listed.failure_count == 0
         listed = await fire(CodeStepFailed("workbench restarting"))

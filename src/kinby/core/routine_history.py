@@ -80,7 +80,6 @@ class RoutineHistories:
 def routine_history(events: Iterable[Event]) -> RoutineHistories:
     histories: dict[RoutineName, RoutineHistory] = {}
     runs: dict[TurnKey, tuple[RoutineName, RoutineLastRun]] = {}
-    intakes: set[TurnKey] = set()
     texts: dict[TurnKey, str] = {}
     closed: set[TurnKey] = set()
     handled: set[TurnKey] = set()
@@ -128,8 +127,6 @@ def routine_history(events: Iterable[Event]) -> RoutineHistories:
                 outcome=RoutineRunOutcome.RUNNING,
             )
             runs[key] = payload.origin.name, run
-            if payload.origin.intake:
-                intakes.add(key)
             histories.setdefault(payload.origin.name, RoutineHistory()).last_run = run
             texts[key] = ""
         elif key in runs and key not in closed:
@@ -144,10 +141,10 @@ def routine_history(events: Iterable[Event]) -> RoutineHistories:
                     run.first_line = ""
                 case ApprovalRequested():
                     run.outcome = RoutineRunOutcome.PARKED
-                case TurnCompleted(outcome=outcome):
+                case TurnCompleted(outcome=outcome, intake=intake):
                     run.outcome = RoutineRunOutcome(outcome.value)
                     # A line's intake runs no model, so its every completed firing did all its work.
-                    if outcome is CompletionOutcome.WORK or key in intakes:
+                    if outcome is CompletionOutcome.WORK or intake:
                         history.failure_count = 0
                         history.disable_notice = None
                         failures = {key: f for key, f in failures.items() if f.name != name}
