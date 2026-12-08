@@ -45,6 +45,12 @@ def test_shipped_prices_include_claude_sonnet_5_5() -> None:
     )
 
 
+def test_shipped_prices_include_claude_haiku_5_5() -> None:
+    assert price_map()["anthropic:claude-haiku-5-5"] == ModelPrice(
+        input=0.1, output=0.5, cache_read=0.01, cache_write=0.125
+    )
+
+
 def test_shipped_prices_include_openai_cache_writes_from_gpt_5_6() -> None:
     prices = price_map()
 

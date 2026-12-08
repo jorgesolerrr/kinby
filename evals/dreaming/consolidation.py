@@ -17,20 +17,22 @@ from kinby.instance.init import DEFAULT_CONSOLIDATION_LENS
 from kinby.memory import Fact, GraphStore
 
 CASES_DIR = Path(__file__).parent / "cases"
-#: The longest body a replacement fact may have and still read in a tight turn.
+#: The longest body a written fact may have and still read in a tight turn.
 MAX_BODY = 800
 _STAGE = RoutineName("consolidation")
 
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
-class Replacement:
-    """A fact the case expects consolidation to write in place of older live facts."""
+class ExpectedFact:
+    """A fact the case expects consolidation to write, in place of any older live facts."""
 
-    supersedes: tuple[NodeId, ...]
     #: The episodes the frame's rules have it cite.
     sources: tuple[NodeId, ...]
     #: What the episodes teach that it must say, matched case-insensitively.
     mentions: tuple[str, ...]
+    supersedes: tuple[NodeId, ...] = ()
+    #: The statement a source episode records, which the fact must quote and be standing for.
+    quote: str | None = None
 
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
@@ -38,7 +40,7 @@ class DreamingCase:
     name: str
     #: Consolidation dates the facts it writes on this day.
     today: date
-    replacements: tuple[Replacement, ...]
+    facts: tuple[ExpectedFact, ...]
 
 
 _DREAMING_CASE = TypeAdapter(DreamingCase)
@@ -72,32 +74,43 @@ async def consolidate(case_path: Path, model_factory: ModelFactory) -> tuple[Fac
         return live_facts(instance_path)
 
 
+def _fact_failures(expected: ExpectedFact, fact: Fact) -> list[str]:
+    found = [
+        f'"{fact.description}" does not cite "{source}".'
+        for source in expected.sources
+        if source not in fact.sources
+    ]
+    if expected.quote is not None:
+        if not fact.standing:
+            found.append(f'"{fact.description}" is not standing.')
+        if fact.quote != expected.quote:
+            found.append(f'"{fact.description}" does not quote "{expected.quote}".')
+    if len(fact.body) > MAX_BODY:
+        found.append(f'"{fact.description}" has a {len(fact.body)}-character body.')
+    text = f"{fact.description}\n{fact.body}".casefold()
+    found.extend(
+        f'"{fact.description}" does not mention "{mention}".'
+        for mention in expected.mentions
+        if mention.casefold() not in text
+    )
+    return found
+
+
 def grade(case: DreamingCase, before: Sequence[Fact], after: Sequence[Fact]) -> tuple[str, ...]:
     """What the live facts *after* consolidation miss of *case*, from the fixture's *before*."""
     live = {fact.node for fact in after}
     fixture = {fact.node for fact in before}
     written = [fact for fact in after if fact.node not in fixture]
     found: list[str] = []
-    for replacement in case.replacements:
-        found.extend(f'"{node}" is still live.' for node in replacement.supersedes if node in live)
-        fact = next(
-            (fact for fact in written if set(replacement.supersedes) <= set(fact.supersedes)),
-            None,
-        )
-        if fact is None:
-            found.append(f"No written fact supersedes all of {list(replacement.supersedes)}.")
+    for expected in case.facts:
+        found.extend(f'"{node}" is still live.' for node in expected.supersedes if node in live)
+        candidates = [fact for fact in written if set(expected.supersedes) <= set(fact.supersedes)]
+        if not candidates:
+            found.append(
+                f"No written fact supersedes all of {list(expected.supersedes)}."
+                if expected.supersedes
+                else "No fact was written."
+            )
             continue
-        found.extend(
-            f'"{fact.description}" does not cite "{source}".'
-            for source in replacement.sources
-            if source not in fact.sources
-        )
-        if len(fact.body) > MAX_BODY:
-            found.append(f'"{fact.description}" has a {len(fact.body)}-character body.')
-        text = f"{fact.description}\n{fact.body}".casefold()
-        found.extend(
-            f'"{fact.description}" does not mention "{mention}".'
-            for mention in replacement.mentions
-            if mention.casefold() not in text
-        )
+        found.extend(min((_fact_failures(expected, fact) for fact in candidates), key=len))
     return tuple(found)

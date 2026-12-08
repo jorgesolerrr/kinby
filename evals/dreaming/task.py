@@ -50,7 +50,7 @@ def run_consolidation() -> Solver:
 
 @scorer(metrics=[accuracy()])
 def graph_state() -> Scorer:
-    """Grade the live facts consolidation left against the case's replacements."""
+    """Grade the live facts consolidation left against the facts the case expects."""
 
     async def score(state: TaskState, target: Target) -> Score:
         del target
@@ -62,7 +62,7 @@ def graph_state() -> Scorer:
         )
         return Score(
             value=INCORRECT if found else CORRECT,
-            explanation="\n".join(found) or "Every replacement was written as the case expects.",
+            explanation="\n".join(found) or "Every fact was written as the case expects.",
         )
 
     return score
