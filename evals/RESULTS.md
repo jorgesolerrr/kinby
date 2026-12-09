@@ -1,7 +1,8 @@
 # Eval results
 
 Each suite's latest run. The suite's own results document holds the run command, the pass bar,
-the per-case grades, the commit it ran against, and the Inspect logs.
+the per-case grades, the Inspect logs, and, from each suite's next run on, the commit it ran
+against.
 
 | Suite | Verdict | Date | Model | Results |
 |---|---|---|---|---|
@@ -11,6 +12,6 @@ the per-case grades, the commit it ran against, and the Inspect logs.
 | Learning review | Pending | Not run yet | `anthropic/claude-sonnet-5-5` | [evals/learning](learning/RESULTS.md) |
 | Preference cases | Pending | Not run yet | `anthropic/claude-sonnet-5-5` | [evals/memory](memory/RESULTS.md#preference-cases) |
 
-Evals stay out of CI (ADR 0138). A pull request that changes a stage's lens, the memory preamble,
-or a default model reruns the matching suite, records the run in the suite's results document,
-and updates its row here.
+Evals stay out of CI ([ADR 0138](../docs/adr/0138-memory-eval-bars-and-hourly-zero-recall-notices.md)).
+A pull request that changes a stage's lens, the memory preamble, or a default model reruns the
+matching suite, records the run in the suite's results document, and updates its row here.

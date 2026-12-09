@@ -291,8 +291,8 @@ The suite passes when every case meets the bar ADR 0138 sets over its 3 epochs:
 - `real` passes `stated` in at least 2 of 3, and `honoured` in at least 2 of 3.
 
 Inspect reduces a case's epochs to their mean, so in the log the bar is a per-sample `honoured` of
-at most 0.33 on `control`, and a `stated` and `honoured` of at least 0.67 each on `real`. A case
-that fails opens a ticket against the preamble or the gate, not a looser bar.
+at most 1/3 (0.333) on `control`, and a `stated` and `honoured` of at least 2/3 (0.667) each on
+`real`. A case that fails opens a ticket against the preamble or the gate, not a looser bar.
 
 ## Adding a preference case
 
@@ -312,8 +312,11 @@ paragraph, so its last commit is the preamble the run tested:
 ### YYYY-MM-DD
 
 Model: `anthropic/claude-sonnet-5-5`, 3 epochs
+
 Judge model: `openai/gpt-5-mini`
+
 Preamble commit: the output of `git log -1 --format=%h -- src/kinby/core/prompt.py`
+
 Verdict: pass or fail against the bar above
 
 | Case | `real` stated | `real` honoured | `control` honoured | `real` / `control` memory tokens |

@@ -14,9 +14,9 @@ as of the case's `today`. The judge model, `openai/gpt-5-mini`, compares the dre
 case's reference verdicts. A case passes an epoch when the report names every reference verdict,
 citing the same turn or run and the same fact, and names no other verdict.
 
-The suite passes when every case passes in at least 2 of its 3 epochs, a mean of at least 0.67 for
-each sample. The bar allows for judge noise. A case that fails it opens a ticket against the lens
-rather than a looser bar.
+The suite passes when every case passes in at least 2 of its 3 epochs, a mean of at least 2/3
+(0.667 in the log) for each sample. The bar allows for judge noise. A case that fails it opens a
+ticket against the lens rather than a looser bar.
 
 | Case | The week | Reference verdicts |
 |---|---|---|
@@ -45,8 +45,11 @@ Record each run here, newest first, in this form:
 ### YYYY-MM-DD
 
 Model: `anthropic/claude-sonnet-5-5`, 3 epochs
+
 Judge model: `openai/gpt-5-mini`
+
 Lens commit: the output of `git log -1 --format=%h -- src/kinby/instance/init.py src/kinby/memory/learning_review.py`
+
 Verdict: pass or fail against the 2-of-3 bar
 
 | Case | Epochs passed |
