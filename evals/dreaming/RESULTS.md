@@ -49,7 +49,9 @@ Record each run here, newest first, in this form:
 ### YYYY-MM-DD
 
 Model: `anthropic/claude-haiku-5-5`, 3 epochs
+
 Lens commit: the output of `git log -1 --format=%h -- src/kinby/instance/init.py src/kinby/memory/consolidation.py`
+
 Verdict: pass or fail against the 3-of-3 bar
 
 | Case | Epochs passed |
