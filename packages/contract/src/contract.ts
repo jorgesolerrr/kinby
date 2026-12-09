@@ -54,7 +54,7 @@ export type StepEnding = "clean" | "failed" | "timed-out" | "interrupted" | "nee
 export type Engine = "kinby" | "claude" | "codex";
 export type CodingModel = string;
 export type DelegatedRunOutcome = "completed" | "failed" | "limited";
-export type UsageSource = "api" | "claude-subscription" | "chatgpt-subscription";
+export type UsageSource = "api" | "claude-subscription" | "chatgpt-subscription" | "antigravity-subscription";
 export type ViewId = string;
 /**
  * Where a factory version came from.

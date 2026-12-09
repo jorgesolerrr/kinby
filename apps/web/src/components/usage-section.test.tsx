@@ -199,11 +199,17 @@ describe("the Usage section", () => {
             { usage_source: "claude-subscription", duration_seconds: 604_800, runs: 21 },
             { usage_source: "chatgpt-subscription", duration_seconds: 18_000, runs: 1 },
             { usage_source: "chatgpt-subscription", duration_seconds: 604_800, runs: 6 },
+            { usage_source: "antigravity-subscription", duration_seconds: 18_000, runs: 2 },
+            { usage_source: "antigravity-subscription", duration_seconds: 604_800, runs: 8 },
           ],
           limits: [
             {
               usage_source: "chatgpt-subscription",
               resets_at: new Date(2026, 8, 30, 18, 40).toISOString(),
+            },
+            {
+              usage_source: "antigravity-subscription",
+              resets_at: new Date(2026, 8, 30, 19, 5).toISOString(),
             },
           ],
         }),
@@ -216,7 +222,11 @@ describe("the Usage section", () => {
       within(plans)
         .getAllByRole("listitem")
         .map((plan) => plan.textContent),
-    ).toEqual(["Claude4 in 5h · 21 in 7d", "ChatGPT1 in 5h · 6 in 7d · limited until 18:40"])
+    ).toEqual([
+      "Claude4 in 5h · 21 in 7d",
+      "ChatGPT1 in 5h · 6 in 7d · limited until 18:40",
+      "Antigravity2 in 5h · 8 in 7d · limited until 19:05",
+    ])
     const order = ["Plans", "Totals", "Per instance"].map((name) =>
       screen.getByRole("region", { name }),
     )

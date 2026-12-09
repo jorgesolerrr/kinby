@@ -68,6 +68,19 @@ FAILED_RUN = DelegatedRun(
     client_turns=1,
     outcome=DelegatedRunOutcome.FAILED,
 )
+
+
+ANTIGRAVITY_RUN = DelegatedRun(
+    usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+    client="agy",
+    models=["gemini-4-neon-high"],
+    input_tokens=700,
+    output_tokens=40,
+    cache_read_tokens=200,
+    duration_ms=5_000,
+    client_turns=2,
+    outcome=DelegatedRunOutcome.COMPLETED,
+)
 LIMITED_RUN = DelegatedRun(
     usage_source=UsageSource.CLAUDE_SUBSCRIPTION,
     client="claude-code",
@@ -424,7 +437,9 @@ def test_turn_tokens_the_mismatch_check_and_budgets_ignore_delegated_runs(
 def test_stats_get_splits_each_bucket_and_the_total_by_usage_source(tmp_path: Path) -> None:
     async def scenario() -> None:
         instance = instance_at(tmp_path)
-        code_step(instance, COMPLETED_RUN, FAILED_RUN, LIMITED_RUN, result='"Headlines"')
+        code_step(
+            instance, COMPLETED_RUN, FAILED_RUN, LIMITED_RUN, ANTIGRAVITY_RUN, result='"Headlines"'
+        )
         dispatcher = runtime(instance)
 
         await fire_routine(dispatcher)
@@ -447,6 +462,14 @@ def test_stats_get_splits_each_bucket_and_the_total_by_usage_source(tmp_path: Pa
                 input_tokens=500,
                 output_tokens=20,
                 duration_ms=3_000,
+            ),
+            SubscriptionUse(
+                usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+                runs=1,
+                input_tokens=700,
+                output_tokens=40,
+                cache_read_tokens=200,
+                duration_ms=5_000,
             ),
         ]
         [bucket] = stats.buckets
@@ -478,6 +501,7 @@ CHATGPT_RUN_USE = SubscriptionUse(
 )
 NO_CLAUDE_USE = SubscriptionUse(usage_source=UsageSource.CLAUDE_SUBSCRIPTION)
 NO_CHATGPT_USE = SubscriptionUse(usage_source=UsageSource.CHATGPT_SUBSCRIPTION)
+NO_ANTIGRAVITY_USE = SubscriptionUse(usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION)
 
 
 def test_stats_get_buckets_a_run_by_its_own_timestamp_not_its_turns_close(
@@ -502,17 +526,21 @@ def test_stats_get_buckets_a_run_by_its_own_timestamp_not_its_turns_close(
         assert [
             (bucket.start, bucket.completed, bucket.subscriptions) for bucket in stats.buckets
         ] == [
-            (date(2026, 9, 24), 0, [CLAUDE_RUN_USE, NO_CHATGPT_USE]),
-            (date(2026, 9, 25), 1, [NO_CLAUDE_USE, CHATGPT_RUN_USE]),
+            (date(2026, 9, 24), 0, [CLAUDE_RUN_USE, NO_CHATGPT_USE, NO_ANTIGRAVITY_USE]),
+            (date(2026, 9, 25), 1, [NO_CLAUDE_USE, CHATGPT_RUN_USE, NO_ANTIGRAVITY_USE]),
         ]
-        assert stats.total.subscriptions == [CLAUDE_RUN_USE, CHATGPT_RUN_USE]
+        assert stats.total.subscriptions == [CLAUDE_RUN_USE, CHATGPT_RUN_USE, NO_ANTIGRAVITY_USE]
         assert isinstance(before_the_edge, StatsGetResult)
         assert before_the_edge.records == []
         assert [
             (bucket.start, bucket.completed, bucket.subscriptions)
             for bucket in before_the_edge.buckets
-        ] == [(date(2026, 9, 24), 0, [CLAUDE_RUN_USE, NO_CHATGPT_USE])]
-        assert before_the_edge.total.subscriptions == [CLAUDE_RUN_USE, NO_CHATGPT_USE]
+        ] == [(date(2026, 9, 24), 0, [CLAUDE_RUN_USE, NO_CHATGPT_USE, NO_ANTIGRAVITY_USE])]
+        assert before_the_edge.total.subscriptions == [
+            CLAUDE_RUN_USE,
+            NO_CHATGPT_USE,
+            NO_ANTIGRAVITY_USE,
+        ]
 
     asyncio.run(scenario())
 
@@ -546,7 +574,7 @@ def test_stats_get_counts_a_run_from_a_failed_turn(tmp_path: Path) -> None:
         assert isinstance(events[-1].payload, TurnFailed)
         assert isinstance(stats, StatsGetResult)
         assert stats.total.failed == 1
-        assert stats.total.subscriptions == [CLAUDE_RUN_USE, NO_CHATGPT_USE]
+        assert stats.total.subscriptions == [CLAUDE_RUN_USE, NO_CHATGPT_USE, NO_ANTIGRAVITY_USE]
 
     asyncio.run(scenario())
 
@@ -575,7 +603,7 @@ def test_stats_get_counts_a_run_from_an_interrupted_turn(tmp_path: Path) -> None
 
         assert isinstance(stats, StatsGetResult)
         assert stats.total.interrupted == 1
-        assert stats.total.subscriptions == [CLAUDE_RUN_USE, NO_CHATGPT_USE]
+        assert stats.total.subscriptions == [CLAUDE_RUN_USE, NO_CHATGPT_USE, NO_ANTIGRAVITY_USE]
 
     asyncio.run(scenario())
 
@@ -630,6 +658,12 @@ SUBSCRIPTION_COLUMNS = [
     "chatgpt-subscription cache read",
     "chatgpt-subscription cache creation",
     "chatgpt-subscription ms",
+    "antigravity-subscription runs",
+    "antigravity-subscription input",
+    "antigravity-subscription output",
+    "antigravity-subscription cache read",
+    "antigravity-subscription cache creation",
+    "antigravity-subscription ms",
 ]
 
 
@@ -650,24 +684,28 @@ def test_cli_stats_prints_per_source_columns_and_writes_the_full_result(
     assert exit_code == 0
     assert output.err == ""
     header, *rows = (line.split("\t") for line in output.out.splitlines())
-    assert header[-12:] == SUBSCRIPTION_COLUMNS
-    assert [(row[0], row[1], row[-12:]) for row in rows] == [
-        ("2026-09-24", "0", ["1", "1200", "300", "800", "100", "42000", *["0"] * 6]),
-        ("2026-09-25", "1", [*["0"] * 6, "1", "500", "20", "0", "0", "3000"]),
+    assert header[-18:] == SUBSCRIPTION_COLUMNS
+    assert [(row[0], row[1], row[-18:]) for row in rows] == [
+        ("2026-09-24", "0", ["1", "1200", "300", "800", "100", "42000", *["0"] * 12]),
+        ("2026-09-25", "1", [*["0"] * 6, "1", "500", "20", "0", "0", "3000", *["0"] * 6]),
         (
             "total",
             "1",
-            ["1", "1200", "300", "800", "100", "42000", "1", "500", "20", "0", "0", "3000"],
+            [
+                *["1", "1200", "300", "800", "100", "42000"],
+                *["1", "500", "20", "0", "0", "3000"],
+                *["0"] * 6,
+            ],
         ),
     ]
     report = StatsGetResult.model_validate_json(
         (instance.manifest.state_dir / "stats.json").read_text()
     )
     assert [bucket.subscriptions for bucket in report.buckets] == [
-        [CLAUDE_RUN_USE, NO_CHATGPT_USE],
-        [NO_CLAUDE_USE, CHATGPT_RUN_USE],
+        [CLAUDE_RUN_USE, NO_CHATGPT_USE, NO_ANTIGRAVITY_USE],
+        [NO_CLAUDE_USE, CHATGPT_RUN_USE, NO_ANTIGRAVITY_USE],
     ]
-    assert report.total.subscriptions == [CLAUDE_RUN_USE, CHATGPT_RUN_USE]
+    assert report.total.subscriptions == [CLAUDE_RUN_USE, CHATGPT_RUN_USE, NO_ANTIGRAVITY_USE]
     assert report.limits == []
 
 
@@ -759,6 +797,7 @@ def test_stats_get_shows_the_latest_active_limit_of_each_subscription_source(
             LIMITED_RUN,
             limited(UsageSource.CHATGPT_SUBSCRIPTION, datetime(2026, 9, 25, 9, 30, tzinfo=UTC)),
             limited(UsageSource.API, datetime(2026, 9, 25, 20, tzinfo=UTC)),
+            limited(UsageSource.ANTIGRAVITY_SUBSCRIPTION, datetime(2026, 9, 26, 7, tzinfo=UTC)),
         )
         dispatcher = runtime(
             instance,
@@ -775,6 +814,10 @@ def test_stats_get_shows_the_latest_active_limit_of_each_subscription_source(
             PlanLimit(
                 usage_source=UsageSource.CHATGPT_SUBSCRIPTION,
                 resets_at=datetime(2026, 10, 1, 9, tzinfo=UTC),
+            ),
+            PlanLimit(
+                usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+                resets_at=datetime(2026, 9, 26, 7, tzinfo=UTC),
             ),
         ]
 

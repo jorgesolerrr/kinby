@@ -1231,6 +1231,7 @@ def test_stats_get_joins_a_factory_runs_turns_delegated_runs_and_recap_on_its_ru
                     duration_ms=60_000,
                 ),
                 SubscriptionUse(usage_source=UsageSource.CHATGPT_SUBSCRIPTION),
+                SubscriptionUse(usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION),
             ],
         )
     ]
@@ -2016,6 +2017,7 @@ def _turn_events(
 NO_SUBSCRIPTION_USE = [
     SubscriptionUse(usage_source=UsageSource.CLAUDE_SUBSCRIPTION),
     SubscriptionUse(usage_source=UsageSource.CHATGPT_SUBSCRIPTION),
+    SubscriptionUse(usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION),
 ]
 
 
@@ -2023,6 +2025,7 @@ def _runs(claude: int = 0, chatgpt: int = 0) -> list[SourceRuns]:
     return [
         SourceRuns(usage_source=UsageSource.CLAUDE_SUBSCRIPTION, runs=claude),
         SourceRuns(usage_source=UsageSource.CHATGPT_SUBSCRIPTION, runs=chatgpt),
+        SourceRuns(usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION, runs=0),
     ]
 
 
@@ -2581,11 +2584,17 @@ def test_stats_get_counts_subscription_runs_in_each_plan_window_whatever_the_ran
     chatgpt_run = claude_run.model_copy(
         update={"usage_source": UsageSource.CHATGPT_SUBSCRIPTION, "client": "codex"}
     )
+    antigravity_run = claude_run.model_copy(
+        update={"usage_source": UsageSource.ANTIGRAVITY_SUBSCRIPTION, "client": "agy"}
+    )
     api_run = claude_run.model_copy(update={"usage_source": UsageSource.API, "client": "codex"})
     thread_id = uuid4()
     events = [
         event
         for at, run in [
+            (now - timedelta(days=8), antigravity_run),
+            (now - timedelta(days=3), antigravity_run),
+            (now - timedelta(hours=2), antigravity_run),
             (now - timedelta(days=8), claude_run),
             (now - timedelta(days=6), claude_run),
             (now - timedelta(hours=6), claude_run),
@@ -2618,6 +2627,8 @@ def test_stats_get_counts_subscription_runs_in_each_plan_window_whatever_the_ran
             (UsageSource.CLAUDE_SUBSCRIPTION, 7 * 24 * 60 * 60, 4),
             (UsageSource.CHATGPT_SUBSCRIPTION, 5 * 60 * 60, 0),
             (UsageSource.CHATGPT_SUBSCRIPTION, 7 * 24 * 60 * 60, 1),
+            (UsageSource.ANTIGRAVITY_SUBSCRIPTION, 5 * 60 * 60, 1),
+            (UsageSource.ANTIGRAVITY_SUBSCRIPTION, 7 * 24 * 60 * 60, 2),
         ]
 
 
@@ -2657,7 +2668,7 @@ def test_stats_get_from_a_time_leaves_a_run_of_a_turn_still_open_since_before_it
 
     assert isinstance(result, StatsGetResult)
     assert result.runs == []
-    assert [use.runs for use in result.total.subscriptions] == [0, 0]
+    assert [use.runs for use in result.total.subscriptions] == [0, 0, 0]
 
 
 def test_stats_get_splits_each_bucket_and_the_total_by_chat_and_routine(tmp_path: Path) -> None:
@@ -2902,6 +2913,12 @@ def test_cli_stats_prints_buckets_and_totals_and_writes_json(
         "chatgpt-subscription cache read",
         "chatgpt-subscription cache creation",
         "chatgpt-subscription ms",
+        "antigravity-subscription runs",
+        "antigravity-subscription input",
+        "antigravity-subscription output",
+        "antigravity-subscription cache read",
+        "antigravity-subscription cache creation",
+        "antigravity-subscription ms",
     ]
     bucket_fields = lines[1].split("\t")
     assert bucket_fields[:22] == [
@@ -2937,7 +2954,7 @@ def test_cli_stats_prints_buckets_and_totals_and_writes_json(
         "0.000",
         "0.000",
         "0.000",
-        *["0"] * 12,
+        *["0"] * 18,
     ]
     total_fields = lines[2].split("\t")
     assert total_fields[0] == "total"
@@ -3023,7 +3040,7 @@ def test_cli_stats_omits_a_zero_row_for_an_api_run_on_an_empty_day(
         fields = line.split("\t")
         assert fields[cost_column] == "0.00008375"
         assert fields[1:5] == ["1", "0", "0", "11"]
-        assert fields[-12:] == ["0"] * 12
+        assert fields[-18:] == ["0"] * 18
 
 
 def test_cli_stats_prints_navigation_from_a_hand_written_log(
