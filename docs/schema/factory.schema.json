@@ -144,7 +144,8 @@
     "CodingClient": {
       "enum": [
         "claude",
-        "codex"
+        "codex",
+        "agy"
       ],
       "title": "CodingClient",
       "type": "string"

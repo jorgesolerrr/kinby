@@ -184,7 +184,11 @@ _ENDS = (FactoryRunStatus.DONE, FactoryRunStatus.CANCELLED)
 #: What a run worktree's branch keeps of each work item value. The rest becomes a dash.
 _BRANCH_WORD = re.compile(r"[a-z0-9]+")
 #: The provider of the models each coding client runs, as a line's ``provider:model`` names it.
-_PROVIDERS = {CodingClient.CLAUDE: "anthropic", CodingClient.CODEX: "openai"}
+_PROVIDERS = {
+    CodingClient.CLAUDE: "anthropic",
+    CodingClient.CODEX: "openai",
+    CodingClient.AGY: "google",
+}
 #: The options a needs-human notification offers, a send back naming the step it goes to.
 _RETRY = "Retry"
 _SEND_BACK = "Send back to "

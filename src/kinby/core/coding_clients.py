@@ -37,12 +37,18 @@ from kinby.core.steps import (
     ProcessTimedOut,
     run_subprocess,
 )
-from kinby.instance.layout import CLAUDE_DIR
+from kinby.instance.layout import AGY_DIR, CLAUDE_DIR
 
-#: The API keys each client bills over its subscription login when both are set.
-_API_KEYS = {
+_AGY_TOKEN_VARIABLE = "ANTIGRAVITY_OAUTH_TOKEN"
+_AGY_TOKEN = "antigravity-oauth-token"
+#: Where agy keeps its config, conversations and token, under the home.
+_AGY_HOME = Path(".gemini") / "antigravity-cli"
+#: The variables each client never sees: the API keys it bills over its subscription login when
+#: both are set, and agy's token, which agy reads from its own file.
+_WITHHELD = {
     CodingClient.CLAUDE: frozenset({"ANTHROPIC_API_KEY"}),
     CodingClient.CODEX: frozenset({"OPENAI_API_KEY", "CODEX_API_KEY"}),
+    CodingClient.AGY: frozenset({"GEMINI_API_KEY", _AGY_TOKEN_VARIABLE}),
 }
 #: How much of a failed client's error output the summary keeps, from the end.
 _ERROR_TAIL = 2_000
@@ -58,6 +64,9 @@ _RESULT_USAGE = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCr
 #: "at Sep 26th, 2026 3:05 PM."
 _CODEX_RETRY = re.compile(r"try again at ([^.]+)\.")
 _ORDINAL_DAY = re.compile(r"(\d+)(?:st|nd|rd|th),")
+#: An agy error that a plan limit refused the run, and the ISO 8601 time it resets at.
+_AGY_LIMIT = re.compile(r"quota|rate.?limit|usage limit|RESOURCE_EXHAUSTED", re.IGNORECASE)
+_ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})")
 #: How long a coding client runs when nothing names its timeout.
 CLIENT_TIMEOUT_SECONDS = 60 * 60
 
@@ -102,7 +111,7 @@ async def run_coding_client(
     step of the run *origin* names and the *attempt* at it, when a step runs the client. The
     client's event stream is written to *transcript*, when given.
 
-    Claude keeps its sessions in *state_dir*, which outlives the container. When Claude no
+    Claude and agy keep their sessions in *state_dir*, which outlives the container. When Claude no
     longer has *resume*, the prompt runs once more in a new session, and that run is the one
     returned. Both runs share the one timeout. Claude runs every command in the foreground, and
     may wait for one as long as the timeout. A *model* or *effort* of None leaves the client's
@@ -154,6 +163,11 @@ async def _run(
     transcript: Path | None,
 ) -> tuple[CodingRun, str]:
     """One run of *client*, killed at the event loop's *deadline*, and its error output."""
+    if client is CodingClient.AGY:
+        try:
+            _keep_agy_state(state_dir)
+        except OSError as exc:
+            return CodingRun(StepEnding.FAILED, f"agy could not start: {exc}", None, None, None), ""
     # Files rather than pipes: a task the client leaves running can hold a pipe open, and what
     # a killed client wrote survives it.
     with (
@@ -161,7 +175,7 @@ async def _run(
         TemporaryFile() if transcript is None else transcript.open("w+b") as stdout,
         TemporaryFile() as stderr,
     ):
-        stdin.write(prompt.encode())
+        stdin.write(_input(client, prompt).encode())
         stdin.seek(0)
         outcome = await run_subprocess(
             _command(client, workspace, resume, model, effort),
@@ -189,9 +203,8 @@ async def _run(
             stderr.read().decode(errors="replace"),
         )
     events = _json_events(output)
-    said, reported = (_claude if client is CodingClient.CLAUDE else _codex)(
-        events, outcome.duration_ms
-    )
+    parse = {CodingClient.CLAUDE: _claude, CodingClient.CODEX: _codex, CodingClient.AGY: _agy}
+    said, reported = parse[client](events, outcome.duration_ms)
     ran = CodingRun(
         StepEnding.CLEAN, said, reported.session, reported, reported.session or _started(events)
     )
@@ -213,14 +226,16 @@ async def _run(
 def signed_in_clients(state_dir: Path) -> tuple[CodingClient, ...]:
     """The coding clients installed here whose subscription login holds credentials.
 
-    Claude signs in with its token, or keeps its credentials where *state_dir* has it keep its
-    sessions. Codex keeps them in its home.
+    Claude and agy sign in with their token, or keep their credentials where *state_dir* has
+    them keep their sessions. Codex keeps them in its home.
     """
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     credentials = {
         CodingClient.CLAUDE: "CLAUDE_CODE_OAUTH_TOKEN" in os.environ
         or (state_dir / CLAUDE_DIR / ".credentials.json").is_file(),
         CodingClient.CODEX: (codex_home / "auth.json").is_file(),
+        CodingClient.AGY: _AGY_TOKEN_VARIABLE in os.environ
+        or (state_dir / AGY_DIR / _AGY_TOKEN).is_file(),
     }
     return tuple(client for client in CodingClient if credentials[client] and shutil.which(client))
 
@@ -278,6 +293,48 @@ def _command(
             if resume is None:
                 return ("codex", "exec", *options, "--cd", str(workspace), "-")
             return ("codex", "exec", "resume", *options, resume, "-")
+        case CodingClient.AGY:
+            return (
+                "agy",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+                *(() if model is None else ("--model", model)),
+                *(() if effort is None else ("--effort", effort)),
+                *(() if resume is None else ("--conversation", resume)),
+            )
+
+
+def _input(client: CodingClient, prompt: str) -> str:
+    """What *client* reads on its input: the prompt, or for agy one message holding it, which
+    agy answers in one turn before it exits at the input's end."""
+    if client is CodingClient.AGY:
+        return json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+    return prompt
+
+
+def _keep_agy_state(state_dir: Path) -> None:
+    """Keep agy's config, conversations and token in *state_dir*, which outlives the container,
+    with the token the instance holds, if any.
+
+    Only the home moves where agy keeps them, and the commands agy runs share its home. So that
+    place in the home links to *state_dir* instead.
+    """
+    kept = (state_dir / AGY_DIR).absolute()
+    kept.mkdir(parents=True, exist_ok=True)
+    if (token := os.environ.get(_AGY_TOKEN_VARIABLE)) is not None:
+        path = kept / _AGY_TOKEN
+        path.touch(mode=0o600)
+        path.chmod(0o600)
+        path.write_text(token)
+    link = Path.home() / _AGY_HOME
+    if link.is_symlink() and link.readlink() == kept:
+        return
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.unlink(missing_ok=True)
+    link.symlink_to(kept, target_is_directory=True)
 
 
 def _environment(
@@ -285,7 +342,7 @@ def _environment(
 ) -> dict[str, str]:
     """A client runs on its subscription login, never on an API key the instance holds."""
     environment = {
-        name: value for name, value in os.environ.items() if name not in _API_KEYS[client]
+        name: value for name, value in os.environ.items() if name not in _WITHHELD[client]
     }
     if instance is not None:
         environment["KINBY_INSTANCE"] = str(instance)
@@ -478,6 +535,78 @@ def _codex_reset(message: str) -> datetime | None:
     except ValueError:
         return None
     return datetime.combine(date.today(), at).astimezone()
+
+
+def _agy(events: list[dict[str, object]], duration_ms: int) -> tuple[str, DelegatedRun]:
+    """What agy said, and its run as its stream reports it, whatever state it is in.
+
+    The result counts the conversation's running total, its input leaving out what it read from
+    cache and its output counting its thinking. A stream cut off before its result counts
+    nothing, and says what its answer's text deltas carried.
+    """
+    init = next((event for event in events if event.get("event") == "init"), {})
+    found = next((event.get("result") for event in events if event.get("event") == "result"), None)
+    result = found if isinstance(found, dict) else {}
+    session = next(
+        (
+            CodingSessionId(conversation)
+            for conversation in (result.get("conversation_id"), init.get("conversation_id"))
+            if isinstance(conversation, str) and conversation
+        ),
+        None,
+    )
+    answers: dict[object, str] = {}
+    for event in events:
+        update = event.get("step_update")
+        if (
+            isinstance(update, dict)
+            and update.get("step_type") == "agent_response"
+            and isinstance(delta := update.get("text_delta"), str)
+        ):
+            step = update.get("step_index")
+            answers[step] = answers.get(step, "") + delta
+    response = result.get("response")
+    said = (
+        response.strip()
+        if isinstance(response, str) and response.strip()
+        else "\n".join(text.strip() for text in answers.values() if text.strip())
+    )
+    usage = result.get("usage")
+    counted = (
+        [
+            TokenTotals(
+                input_tokens=_count(usage.get("input_tokens"))
+                + _count(usage.get("cache_read_tokens")),
+                output_tokens=_count(usage.get("output_tokens")),
+                cache_read_tokens=_count(usage.get("cache_read_tokens")),
+            )
+        ]
+        if isinstance(usage, dict)
+        else []
+    )
+    settings = init.get("init")
+    model = settings.get("model") if isinstance(settings, dict) else None
+    return said, _reported(
+        UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+        "agy",
+        [model] if isinstance(model, str) else [],
+        counted,
+        duration_ms=duration_ms,
+        client_turns=_count(result.get("num_turns")),
+        succeeded=result.get("status") == "SUCCESS",
+        resets_at=_agy_reset(result.get("error")),
+        session=session,
+    )
+
+
+def _agy_reset(error: object) -> datetime | None:
+    """The reset time an agy quota or rate-limit error names, when it names one."""
+    if not isinstance(error, str) or not _AGY_LIMIT.search(error):
+        return None
+    match = _ISO_TIME.search(error)
+    with suppress(ValueError):
+        return None if match is None else datetime.fromisoformat(match.group())
+    return None
 
 
 def _reported(

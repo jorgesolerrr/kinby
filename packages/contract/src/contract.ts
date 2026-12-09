@@ -193,7 +193,7 @@ export type ReminderTrigger = "scheduled" | "catch-up";
 export type CompletionOutcome = "work" | "no-work";
 export type TurnVerdict = "good" | "bad";
 export type HookName = string;
-export type CodingClient = "claude" | "codex";
+export type CodingClient = "claude" | "codex" | "agy";
 /**
  * How hard a coding client reasons.
  */
