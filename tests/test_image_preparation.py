@@ -212,6 +212,22 @@ def test_a_recipe_is_built_into_the_image(tmp_path):
     asyncio.run(scenario())
 
 
+def test_the_coder_recipe_installs_agy_for_both_architectures_without_self_updates():
+    recipe = (RECIPES_DIRECTORY / "coder.Dockerfile").read_text(encoding="utf-8")
+    environment = dict(
+        setting.split("=", 1)
+        for line in recipe.splitlines()
+        if line.startswith("ENV ")
+        for setting in line.removeprefix("ENV ").split()
+    )
+
+    assert "antigravity-public/antigravity-cli/${AGY_VERSION}/${agy_platform}.tar.gz" in recipe
+    assert "agy_platform=linux-x64/cli_linux_x64" in recipe
+    assert "agy_platform=linux-arm/cli_linux_arm64" in recipe
+    assert "> /usr/local/bin/agy" in recipe
+    assert environment["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+
+
 def test_an_instance_image_builds_the_first_stage_and_leaves_the_web_build_out(tmp_path):
     """The hub's builder would run every stage, and the context carries no web app sources."""
 
