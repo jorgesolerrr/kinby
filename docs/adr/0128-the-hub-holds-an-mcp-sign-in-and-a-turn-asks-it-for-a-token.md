@@ -1,6 +1,6 @@
 # The hub holds an MCP sign-in, and a turn asks it for a token
 
-Follows [ADR 0113](0113-the-browser-is-a-hub-service-and-sign-ins-never-enter-the-instance.md).
+Follows [ADR 0113](0113-the-browser-is-a-hub-service-and-sign-ins-never-enter-the-instance.md). Amended by [ADR 0139](0139-container-hardening-secret-isolation-and-mcp-proxy.md): the hub now reverse-proxies remote HTTP MCP servers and injects their auth upstream under a per-server route credential, so access tokens and remote static secrets never enter the instance.
 
 Grilling [#1215](https://github.com/jorgesolerrr/kinby/issues/1215), research in [code-mode-and-mcp.md](../research/code-mode-and-mcp.md). Cockpit's MCP server accepts OAuth sign-ins only, as do Sentry's, Linear's, Notion's and GitHub's. A library MCP server could send fixed headers only, so a token pasted by hand expired within hours and an overnight routine failed by morning. The MCP authorization spec says how a client signs in. What it leaves open is who in kinby runs the sign-in and where the refresh token lives. Anything under `/instance` is readable through bash.
 

@@ -168,7 +168,7 @@ The stable identity of one entry in the **instance registry**. It is distinct fr
 
 ### Instance secrets
 
-The environment values one managed **instance** holds, kept in a protected file beside that instance and never in the **instance registry** or the **hub**'s own environment. A container reads them once, when it is created, so replacing them changes nothing until a **container recreation**.
+The environment values one managed **instance** holds, kept in a protected file beside that instance and never in the **instance registry** or the **hub**'s own environment. A container reads them once, when it is created, so replacing them changes nothing until a **container recreation**. Secrets used only by remote **MCP servers** stay on the hub and never enter the container.
 _Avoid_: credentials, env vars
 
 ### Hub secret
@@ -568,6 +568,11 @@ A named preset of **gate** rules a **thread** runs under: read-only, ask, auto, 
 
 The instance's list of command patterns the **gate** refuses or escalates regardless of **permission mode**. The patterns kinby ships always apply, and the instance's own patterns add to them. A tripwire, not a wall: it catches obvious disasters, while the **sandbox** provides the actual isolation.
 
+### Protected path
+
+A path inside a **workspace** that controls git, CI, or agent execution, such as git hooks, workflow definitions, or agent configuration. In auto **permission mode**, writing or editing a protected path still asks through the **gate**. In a **factory run**, changing a protected path stops the run as **needs human** before anything is pushed.
+_Avoid_: restricted path, sensitive file
+
 ### Shell read
 
 A bash command the **gate** treats as a read under ask and auto: simple commands from a fixed allowlist of programs that only read, joined by pipes and command lists, naming no path outside the workspace, even through a link. Reading the current **turn**'s **saved outputs** and a **hub read** through the CLI count too. A command the gate cannot tell is a shell read asks like any other bash. A **workbench** runs a shell read in its workspace for the owner of one of its **lines**, and no other command.
@@ -623,7 +628,7 @@ _Avoid_: auth cookie, login token
 
 ### Control token
 
-The secret a **hub** presents to one **instance**'s **contract server**. Each instance has its own. It reaches that instance only. Presented back to the hub, it proves which instance is calling, and holds only the **scopes** the **instance registry** grants that instance.
+The secret a **hub** presents to one **instance**'s **contract server**. Each instance has its own. It reaches that instance only. Presented back to the hub, it proves which instance is calling, and holds only the **scopes** the **instance registry** grants that instance. Only the **instance runtime** process holds it; child commands and **coding clients** never receive it.
 
 ### Update token
 
@@ -766,7 +771,7 @@ _Avoid_: connector, extension, integration
 
 ### MCP sign-in
 
-The user's sign-in to one remote **MCP server** that asks for one, held for one **pick**. The user signs in once, in a browser, from the web app. The **hub** keeps the sign-in and renews it, and gives each **turn** only a short-lived token, so what renews the sign-in never enters the **instance**. One the server stops accepting goes back to **pending setup** and is an **instance notice**, and turns run without that server until the user signs in again.
+The user's sign-in to one remote **MCP server** that asks for one, held for one **pick**. The user signs in once, in a browser, from the web app. The **hub** keeps the sign-in, renews it, and proxies each turn's requests to the server under a short-lived route credential, so neither the access token nor what renews the sign-in ever enters the **instance**. One the server stops accepting goes back to **pending setup** and is an **instance notice**, and turns run without that server until the user signs in again.
 _Avoid_: OAuth login, connection, **subscription login** (which signs a command-line agent in)
 
 ### Routine grant
