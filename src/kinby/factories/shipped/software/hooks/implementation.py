@@ -3,14 +3,16 @@ it wrote for the pull request.
 
 The client's own report never counts (ADR 0076). A client that committed its work and then
 wrote a malformed stream passes. One that says it is done with nothing committed fails, unless
-it wrote why the ticket needs no change.
+it wrote why the ticket needs no change. One whose commits change a protected path stops the run
+for a human before anything is pushed (ADR 0139).
 """
 
 import json
 import subprocess
 from pathlib import Path
 
-from kinby.plugins.hooks import HookResult, StepEnd, hook
+from kinby.core.protected_paths import is_protected
+from kinby.plugins.hooks import HookResult, NeedsHuman, StepEnd, hook
 
 #: Where the coding client writes its reply to each review thread a fix round answers.
 REPLIES = ".scratch/review-replies.json"
@@ -40,6 +42,11 @@ class UnansweredThreads(RuntimeError):
     """The coding client left a review thread without a reply."""
 
 
+class ProtectedPathChanged(NeedsHuman):
+    """The run's commits change a protected path, which a human inspects before anything is
+    pushed."""
+
+
 @hook
 def check_implementation(end: StepEnd) -> HookResult | None:
     """Fail the step unless the workspace is on the run's branch, the branch has commits ahead
@@ -53,8 +60,10 @@ def check_implementation(end: StepEnd) -> HookResult | None:
     words = _taken_words(end.workspace)
     reason = _taken(end.workspace / NO_CHANGE)
     branch, base = str(end.results["branch"]), str(end.results["base"])
+    past = _past(end.workspace, base, str(end.results.get("base_commit", "")))
+    _check_unprotected(end.workspace, branch, past)
     _check_committed(end.workspace, branch)
-    ahead = bool(_ahead(end.workspace, branch, base, str(end.results.get("base_commit", ""))))
+    ahead = bool(_ahead(end.workspace, branch, past))
     if reason and ahead:
         raise ChangeAndNoChange(
             f"{NO_CHANGE} says the ticket needs no change, but branch {branch} has commits "
@@ -78,10 +87,12 @@ def check_answers(end: StepEnd) -> HookResult | None:
     earlier round's words again.
     """
     words = _taken_words(end.workspace)
+    branch, base = str(end.results["branch"]), str(end.results["base"])
+    past = _past(end.workspace, base, str(end.results.get("base_commit", "")))
+    _check_unprotected(end.workspace, branch, past)
     feedback = end.results.get("feedback")
     if not isinstance(feedback, str):
         return HookResult(values=words) if words else None
-    branch, base = str(end.results["branch"]), str(end.results["base"])
     path = end.workspace / REPLIES
     try:
         replies = json.loads(path.read_text(encoding="utf-8"))
@@ -107,7 +118,7 @@ def check_answers(end: StepEnd) -> HookResult | None:
                 "fixed."
             )
     _check_committed(end.workspace, branch)
-    ahead = _ahead(end.workspace, branch, base, str(end.results.get("base_commit", "")))
+    ahead = _ahead(end.workspace, branch, past)
     for thread, reply in replies.items():
         if reply["fixed"]:
             named = reply["commit"]
@@ -154,18 +165,42 @@ def _check_committed(workspace: Path, branch: str) -> None:
         )
 
 
-def _ahead(workspace: Path, branch: str, base: str, base_commit: str) -> list[str]:
-    """The commits of *branch* past its base, or, once the base merged and left origin, past both
-    its last head and the branch it landed on. Past *base_commit* too, the commit the run
-    worktree was cut from, when the run recorded one.
+def _past(workspace: Path, base: str, base_commit: str) -> list[str]:
+    """What the run's own commits are past, each as an excluding ``^ref``: its base, or, once the
+    base merged and left origin, both its last head and the branch it landed on. *base_commit*
+    too, the commit the run worktree was cut from, when the run recorded one.
 
     The factory's github tools count them the same way. A plugin file loads alone, so each keeps
     its own copy.
     """
     merged = _merged_base(workspace, base)
-    past = (f"origin/{base}",) if merged is None else (merged[0], f"origin/{merged[1]}")
-    refs = (f"^{ref}" for ref in (*past, base_commit) if ref)
-    return _git(workspace, "rev-list", branch, *refs).split()
+    refs = (f"origin/{base}",) if merged is None else (merged[0], f"origin/{merged[1]}")
+    return [f"^{ref}" for ref in (*refs, base_commit) if ref]
+
+
+def _ahead(workspace: Path, branch: str, past: list[str]) -> list[str]:
+    """The commits of *branch* past *past*."""
+    return _git(workspace, "rev-list", branch, *past).split()
+
+
+def _check_unprotected(workspace: Path, branch: str, past: list[str]) -> None:
+    """Stop the run for a human when the commits of *branch* past *past* change a protected
+    path.
+
+    A rename counts by both its names, and a merge by what it changes beyond its parents. The
+    factory's github tools look the same way.
+    """
+    changed = _git(
+        workspace, "log", "-z", "--format=", "--name-only", "--no-renames", "--cc", branch, *past
+    )
+    protected = sorted(
+        {name for name in changed.split("\0") if name and is_protected(name, workspace)}
+    )
+    if protected:
+        raise ProtectedPathChanged(
+            f"Branch {branch} changes protected paths, which a human inspects before anything is "
+            f"pushed: {', '.join(protected)}."
+        )
 
 
 def _merged_base(workspace: Path, base: str) -> tuple[str, str] | None:
