@@ -153,6 +153,13 @@ def test_codex_signs_in_with_the_auth_file_in_its_home(tmp_path, monkeypatch):
     assert DELEGATE in _names(_instance(tmp_path))
 
 
+def test_agy_is_not_signed_in_by_an_empty_token_variable(tmp_path, monkeypatch):
+    stub_client(tmp_path, monkeypatch, "agy", streaming([]))
+    monkeypatch.setenv("ANTIGRAVITY_OAUTH_TOKEN", "")
+
+    assert DELEGATE not in _names(_instance(tmp_path))
+
+
 @pytest.mark.parametrize("signed_in", ["variable", "file"])
 def test_agy_signs_in_with_its_token_variable_or_the_token_file_in_the_instances_state(
     tmp_path, monkeypatch, signed_in
@@ -162,7 +169,7 @@ def test_agy_signs_in_with_its_token_variable_or_the_token_file_in_the_instances
     if signed_in == "variable":
         _sign_in_agy(monkeypatch)
     else:
-        token = instance.manifest.state_dir / "agy" / "antigravity-oauth-token"
+        token = instance.manifest.state_dir / "agy" / "antigravity-cli" / "antigravity-oauth-token"
         token.parent.mkdir(parents=True)
         token.write_text("{}")
 

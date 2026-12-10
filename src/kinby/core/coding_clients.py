@@ -40,9 +40,9 @@ from kinby.core.steps import (
 from kinby.instance.layout import AGY_DIR, CLAUDE_DIR
 
 _AGY_TOKEN_VARIABLE = "ANTIGRAVITY_OAUTH_TOKEN"
-_AGY_TOKEN = "antigravity-oauth-token"
-#: Where agy keeps its config, conversations and token, under the home.
-_AGY_HOME = Path(".gemini") / "antigravity-cli"
+#: Where agy keeps its conversations and token, and its config, under the home's ``.gemini``.
+_AGY_DIRS = ("antigravity-cli", "config")
+_AGY_TOKEN = Path("antigravity-cli") / "antigravity-oauth-token"
 #: The variables each client never sees: the API keys it bills over its subscription login when
 #: both are set, and agy's token, which agy reads from its own file.
 _WITHHELD = {
@@ -234,7 +234,7 @@ def signed_in_clients(state_dir: Path) -> tuple[CodingClient, ...]:
         CodingClient.CLAUDE: "CLAUDE_CODE_OAUTH_TOKEN" in os.environ
         or (state_dir / CLAUDE_DIR / ".credentials.json").is_file(),
         CodingClient.CODEX: (codex_home / "auth.json").is_file(),
-        CodingClient.AGY: _AGY_TOKEN_VARIABLE in os.environ
+        CodingClient.AGY: bool(os.environ.get(_AGY_TOKEN_VARIABLE))
         or (state_dir / AGY_DIR / _AGY_TOKEN).is_file(),
     }
     return tuple(client for client in CodingClient if credentials[client] and shutil.which(client))
@@ -317,24 +317,25 @@ def _input(client: CodingClient, prompt: str) -> str:
 
 def _keep_agy_state(state_dir: Path) -> None:
     """Keep agy's config, conversations and token in *state_dir*, which outlives the container,
-    with the token the instance holds, if any.
+    with the token the instance holds, if any. An empty token is none.
 
-    Only the home moves where agy keeps them, and the commands agy runs share its home. So that
-    place in the home links to *state_dir* instead.
+    Only the home moves where agy keeps them, and the commands agy runs share its home. So those
+    places in the home link to *state_dir* instead.
     """
     kept = (state_dir / AGY_DIR).absolute()
-    kept.mkdir(parents=True, exist_ok=True)
-    if (token := os.environ.get(_AGY_TOKEN_VARIABLE)) is not None:
+    for name in _AGY_DIRS:
+        (kept / name).mkdir(parents=True, exist_ok=True)
+        link = Path.home() / ".gemini" / name
+        if link.is_symlink() and link.readlink() == kept / name:
+            continue
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.unlink(missing_ok=True)
+        link.symlink_to(kept / name, target_is_directory=True)
+    if token := os.environ.get(_AGY_TOKEN_VARIABLE):
         path = kept / _AGY_TOKEN
         path.touch(mode=0o600)
         path.chmod(0o600)
         path.write_text(token)
-    link = Path.home() / _AGY_HOME
-    if link.is_symlink() and link.readlink() == kept:
-        return
-    link.parent.mkdir(parents=True, exist_ok=True)
-    link.unlink(missing_ok=True)
-    link.symlink_to(kept, target_is_directory=True)
 
 
 def _environment(

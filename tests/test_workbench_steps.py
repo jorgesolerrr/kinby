@@ -1624,28 +1624,36 @@ def test_agy_signs_in_with_its_token_variable_written_where_only_agy_reads_it(
     asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
 
     [called] = recorded_calls(calls)
-    kept = tmp_path / "workbench" / ".state" / "agy" / "antigravity-oauth-token"
+    kept = tmp_path / "workbench" / ".state" / "agy" / AGY_TOKEN.relative_to(".gemini")
     assert called.agy_token == kept.read_text() == '{"refresh_token": "r"}'
     assert kept.stat().st_mode & 0o777 == 0o600
     assert "ANTIGRAVITY_OAUTH_TOKEN" not in called.secrets
 
 
+@pytest.mark.parametrize("variable", [None, ""], ids=["unset", "empty"])
 def test_agy_keeps_its_state_and_the_token_already_there_in_the_workbenchs_state(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, variable
 ):
     workbench = _workbench(tmp_path, None)
     state = tmp_path / "workbench" / ".state" / "agy"
-    state.mkdir(parents=True)
-    (state / "antigravity-oauth-token").write_text("{}")
-    keeps = "(Path.home() / '.gemini' / 'antigravity-cli' / 'conversations').mkdir()\n"
+    token = state / AGY_TOKEN.relative_to(".gemini")
+    token.parent.mkdir(parents=True)
+    token.write_text("{}")
+    keeps = (
+        "(Path.home() / '.gemini' / 'antigravity-cli' / 'conversations').mkdir()\n"
+        "(Path.home() / '.gemini' / 'config' / 'config.json').write_text('{}')\n"
+    )
     calls = stub_client(tmp_path, monkeypatch, "agy", keeps + streaming(AGY_STREAM))
+    if variable is not None:
+        monkeypatch.setenv("ANTIGRAVITY_OAUTH_TOKEN", variable)
 
     asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
     asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
 
     first, again = recorded_calls(calls)
-    assert first.agy_token == again.agy_token == "{}"
-    assert (state / "conversations").is_dir()
+    assert first.agy_token == again.agy_token == token.read_text() == "{}"
+    assert (state / "antigravity-cli" / "conversations").is_dir()
+    assert (state / "config" / "config.json").is_file()
 
 
 def test_agy_does_not_start_over_state_of_its_own_in_the_home(tmp_path, monkeypatch):
@@ -1701,15 +1709,26 @@ def test_an_agy_run_that_ends_in_an_error_fails_with_the_tail_of_what_it_said_wh
     assert result.usage.delegated_run.outcome is DelegatedRunOutcome.FAILED
 
 
+#: The form of an agy turn error, with the details of a quota error assumed: no subscription was
+#: at hand to record a real one.
+_AGY_QUOTA = (
+    "agent executor error: generating and executing: Error 429, Message: You have exhausted "
+    "your quota on this model., Status: RESOURCE_EXHAUSTED, Details: {details}"
+)
+
+
 @pytest.mark.parametrize(
     ("error", "ending", "resets_at"),
     [
         (
-            "You have exhausted your quota on this model. Resets at 2030-01-01T12:00:00Z.",
+            _AGY_QUOTA.format(
+                details="[map[@type:type.googleapis.com/google.rpc.ErrorInfo "
+                "metadata:map[quotaResetTimeStamp:2030-01-01T12:00:00Z] reason:QUOTA_EXHAUSTED]]"
+            ),
             StepEnding.LIMITED,
             datetime(2030, 1, 1, 12, tzinfo=UTC),
         ),
-        ("RESOURCE_EXHAUSTED: rate limit reached, try again later.", StepEnding.FAILED, None),
+        (_AGY_QUOTA.format(details="[]"), StepEnding.FAILED, None),
     ],
     ids=["reset", "no-reset"],
 )

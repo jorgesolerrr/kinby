@@ -141,15 +141,6 @@
       "title": "Closing",
       "type": "object"
     },
-    "CodingClient": {
-      "enum": [
-        "claude",
-        "codex",
-        "agy"
-      ],
-      "title": "CodingClient",
-      "type": "string"
-    },
     "CodingModel": {
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/\\[\\]-]*$",
       "type": "string"
@@ -196,7 +187,12 @@
           "default": null
         },
         "engine": {
-          "$ref": "#/$defs/CodingClient"
+          "enum": [
+            "claude",
+            "codex"
+          ],
+          "title": "Engine",
+          "type": "string"
         },
         "model": {
           "anyOf": [

@@ -204,7 +204,8 @@ class Fallback:
     """The coding client, model and effort an agent step runs on once its own plan limit stops
     it, in a fresh session."""
 
-    engine: CodingClient
+    #: Not agy until an attempt can record that it ran on agy (#1624).
+    engine: Literal[CodingClient.CLAUDE, CodingClient.CODEX]
     #: None leaves the coding client's default.
     model: CodingModel | None = None
     effort: ReasoningEffort | None = None
