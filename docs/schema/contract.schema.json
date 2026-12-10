@@ -14015,7 +14015,8 @@
       "enum": [
         "api",
         "claude-subscription",
-        "chatgpt-subscription"
+        "chatgpt-subscription",
+        "antigravity-subscription"
       ],
       "title": "UsageSource",
       "type": "string"

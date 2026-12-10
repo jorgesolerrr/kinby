@@ -91,11 +91,13 @@ def _used(
     output_tokens: int = 0,
     cost: float | None = None,
     claude: SubscriptionUse | None = None,
+    antigravity: SubscriptionUse | None = None,
 ) -> StatsSummary:
     """One routine turn, and the runs it made."""
     subscriptions = [
         claude or SubscriptionUse(usage_source=UsageSource.CLAUDE_SUBSCRIPTION),
         SubscriptionUse(usage_source=UsageSource.CHATGPT_SUBSCRIPTION),
+        antigravity or SubscriptionUse(usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION),
     ]
     return StatsSummary(
         completed=1,
@@ -131,13 +133,16 @@ def _used(
     )
 
 
-def _plan_use(claude: tuple[int, int], chatgpt: tuple[int, int]) -> list[PlanUse]:
+def _plan_use(
+    claude: tuple[int, int], chatgpt: tuple[int, int], antigravity: tuple[int, int] = (0, 0)
+) -> list[PlanUse]:
     """Each subscription's runs in its 5-hour and 7-day windows."""
     return [
         PlanUse(usage_source=source, duration_seconds=seconds, runs=runs)
         for source, counts in [
             (UsageSource.CLAUDE_SUBSCRIPTION, claude),
             (UsageSource.CHATGPT_SUBSCRIPTION, chatgpt),
+            (UsageSource.ANTIGRAVITY_SUBSCRIPTION, antigravity),
         ]
         for seconds, runs in zip([18_000, 604_800], counts, strict=True)
     ]
@@ -183,6 +188,13 @@ def test_the_hub_adds_up_usage_across_two_running_instances(tmp_path):
                     cache_read_tokens=800,
                     duration_ms=60_000,
                 ),
+                antigravity=SubscriptionUse(
+                    usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+                    runs=1,
+                    input_tokens=500,
+                    output_tokens=50,
+                    duration_ms=30_000,
+                ),
             )
         )
         second_answer = _answer(
@@ -197,6 +209,14 @@ def test_the_hub_adds_up_usage_across_two_running_instances(tmp_path):
                     output_tokens=400,
                     cache_read_tokens=2000,
                     duration_ms=120_000,
+                ),
+                antigravity=SubscriptionUse(
+                    usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+                    runs=3,
+                    input_tokens=900,
+                    output_tokens=70,
+                    cache_read_tokens=300,
+                    duration_ms=45_000,
                 ),
             )
         )
@@ -230,6 +250,14 @@ def test_the_hub_adds_up_usage_across_two_running_instances(tmp_path):
                 duration_ms=180_000,
             ),
             SubscriptionUse(usage_source=UsageSource.CHATGPT_SUBSCRIPTION),
+            SubscriptionUse(
+                usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+                runs=4,
+                input_tokens=1400,
+                output_tokens=120,
+                cache_read_tokens=300,
+                duration_ms=75_000,
+            ),
         ]
         assert summary.limits == []
         assert summary.skipped == []
@@ -352,6 +380,10 @@ def test_limits_merge_to_the_latest_reset_per_usage_source(tmp_path):
                     usage_source=UsageSource.CHATGPT_SUBSCRIPTION,
                     resets_at=datetime(2026, 9, 25, 16, tzinfo=UTC),
                 ),
+                PlanLimit(
+                    usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+                    resets_at=datetime(2026, 9, 25, 17, tzinfo=UTC),
+                ),
             ],
         )
         control.usage[_address(second.instance_id)] = _answer(
@@ -360,6 +392,10 @@ def test_limits_merge_to_the_latest_reset_per_usage_source(tmp_path):
                 PlanLimit(
                     usage_source=UsageSource.CLAUDE_SUBSCRIPTION,
                     resets_at=datetime(2026, 9, 25, 18, 40, tzinfo=UTC),
+                ),
+                PlanLimit(
+                    usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+                    resets_at=datetime(2026, 9, 25, 19, tzinfo=UTC),
                 ),
             ],
         )
@@ -376,6 +412,10 @@ def test_limits_merge_to_the_latest_reset_per_usage_source(tmp_path):
                 usage_source=UsageSource.CHATGPT_SUBSCRIPTION,
                 resets_at=datetime(2026, 9, 25, 16, tzinfo=UTC),
             ),
+            PlanLimit(
+                usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+                resets_at=datetime(2026, 9, 25, 19, tzinfo=UTC),
+            ),
         ]
 
     asyncio.run(scenario())
@@ -384,15 +424,15 @@ def test_limits_merge_to_the_latest_reset_per_usage_source(tmp_path):
 def test_plan_use_sums_each_source_and_window_over_the_counted_instances_only():
     summary = summed_usage(
         {
-            uuid4(): _answer(_used(), plan_use=_plan_use((1, 3), (0, 2))),
-            uuid4(): _answer(_used(), plan_use=_plan_use((2, 4), (1, 1))),
+            uuid4(): _answer(_used(), plan_use=_plan_use((1, 3), (0, 2), (1, 2))),
+            uuid4(): _answer(_used(), plan_use=_plan_use((2, 4), (1, 1), (0, 5))),
             uuid4(): Uncounted.SKIPPED,
             uuid4(): Uncounted.UNREACHABLE,
             uuid4(): Uncounted.OUTDATED,
         }
     )
 
-    assert summary.plan_use == _plan_use((3, 7), (1, 3))
+    assert summary.plan_use == _plan_use((3, 7), (1, 3), (1, 7))
 
 
 def test_the_hub_reads_an_instance_s_stats_over_its_control_route(tmp_path):
@@ -540,6 +580,7 @@ def test_run_usage_joins_each_instances_tokens_with_the_attempts_of_a_lines_runs
                 output_tokens=200,
             ),
             SubscriptionUse(usage_source=UsageSource.CHATGPT_SUBSCRIPTION),
+            SubscriptionUse(usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION),
         ]
         assert first.attempts == [
             StepAttempts(step="fix", attempts=2),

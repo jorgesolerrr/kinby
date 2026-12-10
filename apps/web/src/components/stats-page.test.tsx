@@ -258,12 +258,15 @@ describe("the stats page", () => {
             { usage_source: "claude-subscription", duration_seconds: 604_800, runs: 9 },
             { usage_source: "chatgpt-subscription", duration_seconds: 18_000, runs: 0 },
             { usage_source: "chatgpt-subscription", duration_seconds: 604_800, runs: 3 },
+            { usage_source: "antigravity-subscription", duration_seconds: 18_000, runs: 1 },
+            { usage_source: "antigravity-subscription", duration_seconds: 604_800, runs: 5 },
           ],
         }),
     })
 
     expect(await screen.findByText("Claude runs: 2 in 5h · 9 in 7d")).toBeDefined()
     expect(screen.getByText("ChatGPT runs: 0 in 5h · 3 in 7d")).toBeDefined()
+    expect(screen.getByText("Antigravity runs: 1 in 5h · 5 in 7d")).toBeDefined()
     expect(client.calls.map((call) => call.method)).toEqual(["stats.get", "routine.list"])
   })
 
@@ -616,6 +619,13 @@ describe("the Spend section", () => {
                 output_tokens: 100,
                 duration_ms: 95_000,
               },
+              {
+                usage_source: "antigravity-subscription",
+                runs: 2,
+                input_tokens: 4_000,
+                output_tokens: 500,
+                duration_ms: 600_000,
+              },
             ],
           }),
         }),
@@ -627,6 +637,7 @@ describe("the Spend section", () => {
       ["API", "—", "15,400", "—", "$1.24"],
       ["Claude", "3", "42,000", "1h 30m", "not priced"],
       ["ChatGPT", "1", "1,000", "1m 35s", "not priced"],
+      ["Antigravity", "2", "4,500", "10m 0s", "not priced"],
     ])
   })
   it("shows each bucket's API cost, an unpriced one as not priced, an empty one as $0.00", async () => {
@@ -729,16 +740,17 @@ describe("the Spend section", () => {
     expect(within(section("Spend")).queryByText(/\$0/)).toBeNull()
   })
   it("shows each plan's runs in each bucket", async () => {
-    const runs = (claude: number, chatgpt: number) => [
+    const runs = (claude: number, chatgpt: number, antigravity: number) => [
       { usage_source: "claude-subscription" as const, runs: claude },
       { usage_source: "chatgpt-subscription" as const, runs: chatgpt },
+      { usage_source: "antigravity-subscription" as const, runs: antigravity },
     ]
     openStats({
       "stats.get": () =>
         stats({
           buckets: [
-            { ...summary({ subscriptions: runs(2, 1) }), start: "2026-09-27" },
-            { ...summary({ subscriptions: runs(0, 3) }), start: "2026-09-28" },
+            { ...summary({ subscriptions: runs(2, 1, 0) }), start: "2026-09-27" },
+            { ...summary({ subscriptions: runs(0, 3, 4) }), start: "2026-09-28" },
           ],
         }),
     })
@@ -746,15 +758,15 @@ describe("the Spend section", () => {
     await totals()
 
     const chart = within(section("Spend")).getByRole("region", { name: "Plan runs" })
-    expect(legend(chart)).toBe("ChatGPTClaude")
+    expect(legend(chart)).toBe("AntigravityChatGPTClaude")
     expect(bucketTooltips(chart, 7)).toEqual([
-      "Sep 24Claude0ChatGPT0",
-      "Sep 25Claude0ChatGPT0",
-      "Sep 26Claude0ChatGPT0",
-      "Sep 27Claude2ChatGPT1",
-      "Sep 28Claude0ChatGPT3",
-      "Sep 29Claude0ChatGPT0",
-      "Sep 30Claude0ChatGPT0",
+      "Sep 24Claude0ChatGPT0Antigravity0",
+      "Sep 25Claude0ChatGPT0Antigravity0",
+      "Sep 26Claude0ChatGPT0Antigravity0",
+      "Sep 27Claude2ChatGPT1Antigravity0",
+      "Sep 28Claude0ChatGPT3Antigravity4",
+      "Sep 29Claude0ChatGPT0Antigravity0",
+      "Sep 30Claude0ChatGPT0Antigravity0",
     ])
   })
 })

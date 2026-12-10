@@ -431,7 +431,7 @@ A model a client may pick for an **instance**'s main, recap, or embedding model.
 
 ### Usage source
 
-The account that pays for a model's tokens: the API, a Claude subscription, or a ChatGPT subscription. Only API use is priced; subscription use is counted.
+The account that pays for a model's tokens: the API, a Claude subscription, a ChatGPT subscription, or an Antigravity subscription. Only API use is priced; subscription use is counted.
 _Avoid_: provider, client
 
 ### Plan window

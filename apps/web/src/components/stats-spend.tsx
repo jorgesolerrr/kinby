@@ -184,6 +184,10 @@ function Sources({ stats: { total } }: { stats: StatsGetResult }) {
 const PLAN_SERIES = {
   "claude-subscription": { label: SOURCE_LABELS["claude-subscription"], color: "var(--chart-3)" },
   "chatgpt-subscription": { label: SOURCE_LABELS["chatgpt-subscription"], color: "var(--chart-5)" },
+  "antigravity-subscription": {
+    label: SOURCE_LABELS["antigravity-subscription"],
+    color: "var(--chart-4)",
+  },
 } satisfies ChartConfig
 
 /** How many delegated runs each plan made in each bucket. */

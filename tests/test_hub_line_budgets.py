@@ -225,6 +225,7 @@ def test_the_usage_of_a_runs_steps_is_reported_per_line(tmp_path):
                 duration_ms=2000,
             ),
             SubscriptionUse(usage_source=UsageSource.CHATGPT_SUBSCRIPTION),
+            SubscriptionUse(usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION),
         ]
         assert reported.tokens == 1870
         review = detail.attempts[-1].usage

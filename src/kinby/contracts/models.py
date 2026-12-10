@@ -532,6 +532,7 @@ class UsageSource(StrEnum):
     API = "api"
     CLAUDE_SUBSCRIPTION = "claude-subscription"
     CHATGPT_SUBSCRIPTION = "chatgpt-subscription"
+    ANTIGRAVITY_SUBSCRIPTION = "antigravity-subscription"
 
 
 class DelegatedRunOutcome(StrEnum):

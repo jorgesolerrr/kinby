@@ -87,6 +87,7 @@ export const SOURCE_LABELS: Record<UsageSource, string> = {
   api: "API",
   "claude-subscription": "Claude",
   "chatgpt-subscription": "ChatGPT",
+  "antigravity-subscription": "Antigravity",
 }
 
 /** An API cost in dollars, or "not priced" when no turn in it was priced, so it never reads as 0. */
