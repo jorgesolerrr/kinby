@@ -4816,6 +4816,8 @@ type HookName = Annotated[str, Field(min_length=1)]
 class CodingClient(StrEnum):
     CLAUDE = "claude"
     CODEX = "codex"
+    #: The Antigravity CLI.
+    AGY = "agy"
 
 
 class Engine(StrEnum):

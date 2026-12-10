@@ -71,4 +71,5 @@ def _without_a_coding_client_signed_in(
     client in itself.
     """
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_OAUTH_TOKEN", raising=False)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.getbasetemp() / "codex"))

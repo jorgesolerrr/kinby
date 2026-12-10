@@ -26,6 +26,7 @@ from kinby.contracts import (
     CodeStepRun,
     CodingClient,
     CommandStepRun,
+    DelegatedRunOutcome,
     FactoryRunOrigin,
     FactoryRunTranscript,
     FactoryRunTranscriptCommand,
@@ -1027,24 +1028,79 @@ CODEX_STREAM = [
         "usage": {"input_tokens": 160, "cached_input_tokens": 50, "output_tokens": 20},
     },
 ]
+#: What agy streams for the same run, in conversation agy-1, its answer in two deltas.
+AGY_STREAM = [
+    {
+        "event": "init",
+        "conversation_id": "agy-1",
+        "init": {"cwd": "/run", "permission_mode": "always-proceed", "model": "gemini-4-neon-high"},
+    },
+    {
+        "event": "step_update",
+        "step_update": {"conversation_id": "agy-1", "step_index": 0, "step_type": "user_input"},
+    },
+    {
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "agy-1",
+            "step_index": 2,
+            "state": "ACTIVE",
+            "step_type": "agent_response",
+            "text_delta": "Implemented ",
+        },
+    },
+    {
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "agy-1",
+            "step_index": 2,
+            "state": "DONE",
+            "step_type": "agent_response",
+            "text_delta": "issue 7.\n",
+        },
+    },
+    {
+        "event": "result",
+        "result": {
+            "conversation_id": "agy-1",
+            "status": "SUCCESS",
+            "response": "Implemented issue 7.\n",
+            "num_turns": 1,
+            "usage": {
+                "input_tokens": 110,
+                "output_tokens": 20,
+                "thinking_tokens": 15,
+                "cache_read_tokens": 50,
+                "total_tokens": 130,
+            },
+        },
+    },
+]
 #: The API keys a client would bill over its subscription login, all set for every stub client.
-API_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY")
+API_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY")
+#: Where agy keeps its token, under the home the stub client runs in.
+AGY_TOKEN = Path(".gemini") / "antigravity-cli" / "antigravity-oauth-token"
 
 
 def stub_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, then: str) -> Path:
     """Put an executable *name* first on PATH that records how it was called, then runs *then*.
+    The client runs in a home of the test's own.
 
     Returns the file each call is recorded in, one JSON object per line.
     """
     calls = tmp_path / f"{name}.calls"
     executable = tmp_path / "bin" / name
     executable.parent.mkdir(exist_ok=True)
+    secrets = (*API_KEYS, "ANTIGRAVITY_OAUTH_TOKEN")
     executable.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys, time\n"
+        "from pathlib import Path\n"
+        f"token = Path.home() / {str(AGY_TOKEN)!r}\n"
         f"with open({str(calls)!r}, 'a') as calls:\n"
         "    json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'stdin': sys.stdin.read(),\n"
-        f"               'api_keys': [name for name in {API_KEYS!r} if name in os.environ],\n"
+        f"               'secrets': [name for name in {secrets!r} if name in os.environ],\n"
+        "               'agy_token': token.read_text() if token.is_file() else None,\n"
         "               'config_dir': os.environ.get('CLAUDE_CONFIG_DIR'),\n"
         "               'no_background':\n"
         "                   os.environ.get('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS'),\n"
@@ -1058,6 +1114,7 @@ def stub_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, then
     )
     executable.chmod(0o755)
     monkeypatch.setenv("PATH", f"{executable.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     for variable in API_KEYS:
         monkeypatch.setenv(variable, "sk-test")
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -1079,8 +1136,10 @@ class ClientCall:
     argv: list[str]
     cwd: str
     stdin: str
-    #: The API keys the client saw.
-    api_keys: list[str]
+    #: The API keys and agy's token variable the client saw.
+    secrets: list[str]
+    #: The token agy found in its home, when there was one.
+    agy_token: str | None
     #: Where Claude keeps its sessions, when the client was told.
     config_dir: str | None
     #: Set when Claude may leave no command running in the background.
@@ -1106,6 +1165,9 @@ IMPLEMENT = ClientStepRun(
 )
 CODEX_IMPLEMENT = IMPLEMENT.model_copy(
     update={"client": CodingClient.CODEX, "model": "gpt-5.5-codex"}
+)
+AGY_IMPLEMENT = IMPLEMENT.model_copy(
+    update={"client": CodingClient.AGY, "model": "gemini-4-neon-high"}
 )
 
 
@@ -1176,8 +1238,9 @@ def test_an_agent_steps_result_carries_what_its_coding_client_spent(tmp_path, mo
     [
         (IMPLEMENT, CLAUDE_STREAM, "claude-1", ["--resume", "claude-1"]),
         (CODEX_IMPLEMENT, CODEX_STREAM, "codex-1", ["exec", "resume", "codex-1", "-"]),
+        (AGY_IMPLEMENT, AGY_STREAM, "agy-1", ["--conversation", "agy-1"]),
     ],
-    ids=["claude", "codex"],
+    ids=["claude", "codex", "agy"],
 )
 def test_an_agent_step_that_resumes_continues_the_session_it_names(
     tmp_path, monkeypatch, step, stream, session, arguments
@@ -1242,7 +1305,7 @@ def test_an_agent_step_the_plan_refused_ends_limited_until_its_window_resets(
             CLAUDE_STREAM,
             "claude-1",
             ["-p", "--permission-mode", "acceptEdits"],
-            ["OPENAI_API_KEY", "CODEX_API_KEY"],
+            ["OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY"],
             "claude",
         ),
         (
@@ -1250,13 +1313,27 @@ def test_an_agent_step_the_plan_refused_ends_limited_until_its_window_resets(
             CODEX_STREAM,
             "codex-1",
             ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox"],
-            ["ANTHROPIC_API_KEY"],
+            ["ANTHROPIC_API_KEY", "GEMINI_API_KEY"],
+            None,
+        ),
+        (
+            AGY_IMPLEMENT,
+            AGY_STREAM,
+            "agy-1",
+            [
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+            ],
+            ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"],
             None,
         ),
     ],
-    ids=["claude", "codex"],
+    ids=["claude", "codex", "agy"],
 )
-def test_an_agent_step_runs_either_coding_client_on_its_login_and_keeps_its_session(
+def test_an_agent_step_runs_each_coding_client_on_its_login_and_keeps_its_session(
     tmp_path, monkeypatch, step, stream, session, arguments, kept, config_dir
 ):
     workbench = _workbench(tmp_path, None)
@@ -1271,7 +1348,7 @@ def test_an_agent_step_runs_either_coding_client_on_its_login_and_keeps_its_sess
     )
     assert called.argv[: len(arguments)] == arguments
     assert called.cwd == str(_run_folder(tmp_path, run_id))
-    assert called.api_keys == kept
+    assert called.secrets == kept
     assert called.config_dir == (config_dir and str(tmp_path / "workbench" / ".state" / config_dir))
 
 
@@ -1283,15 +1360,20 @@ def test_an_agent_step_runs_either_coding_client_on_its_login_and_keeps_its_sess
             CODEX_IMPLEMENT,
             [["--model", "gpt-5.5-codex"], ["--config", "model_reasoning_effort=high"]],
         ),
+        (AGY_IMPLEMENT, [["--model", "gemini-4-neon-high"], ["--effort", "high"]]),
     ],
-    ids=["claude", "codex"],
+    ids=["claude", "codex", "agy"],
 )
 def test_an_agent_step_runs_its_coding_client_with_the_steps_model_and_effort(
     tmp_path, monkeypatch, step, flags
 ):
     workbench = _workbench(tmp_path, None)
-    stream = CLAUDE_STREAM if step.client is CodingClient.CLAUDE else CODEX_STREAM
-    calls = stub_client(tmp_path, monkeypatch, step.client, streaming(stream))
+    streams = {
+        CodingClient.CLAUDE: CLAUDE_STREAM,
+        CodingClient.CODEX: CODEX_STREAM,
+        CodingClient.AGY: AGY_STREAM,
+    }
+    calls = stub_client(tmp_path, monkeypatch, step.client, streaming(streams[step.client]))
 
     asyncio.run(workbench.run(_command(uuid4(), step, PLAIN)))
 
@@ -1495,6 +1577,201 @@ def test_an_agent_steps_attempt_keeps_the_clients_events_as_its_transcript(tmp_p
 
     assert _transcript(workbench, run_id) == FactoryRunTranscript(events=CLAUDE_STREAM, cursor=None)
     assert _transcript(workbench, uuid4()) == FactoryRunTranscript(events=[], cursor=None)
+
+
+def test_agy_reads_its_prompt_as_one_user_message_on_its_input(tmp_path, monkeypatch):
+    workbench = _workbench(tmp_path, None)
+    calls = stub_client(tmp_path, monkeypatch, "agy", streaming(AGY_STREAM))
+
+    asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    [called] = recorded_calls(calls)
+    [line] = called.stdin.splitlines()
+    message = json.loads(line)
+    assert message["event"] == "user"
+    assert message["message"]["content"].startswith("Implement the issue.\n")
+    assert "-p" not in called.argv
+
+
+def test_an_agy_steps_result_carries_what_its_conversation_spent_on_the_antigravity_plan(
+    tmp_path, monkeypatch
+):
+    workbench = _workbench(tmp_path, None)
+    stub_client(tmp_path, monkeypatch, "agy", streaming(AGY_STREAM))
+
+    result = asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    assert result.usage is not None and result.usage.delegated_run is not None
+    ran = result.usage.delegated_run
+    assert (ran.usage_source, ran.client, ran.models, ran.session, ran.client_turns) == (
+        UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+        "agy",
+        ["gemini-4-neon-high"],
+        "agy-1",
+        1,
+    )
+    # agy's input leaves out what it read from cache, and its output counts its thinking.
+    assert (ran.input_tokens, ran.output_tokens, ran.cache_read_tokens) == (160, 20, 50)
+
+
+def test_agy_signs_in_with_its_token_variable_written_where_only_agy_reads_it(
+    tmp_path, monkeypatch
+):
+    workbench = _workbench(tmp_path, None)
+    calls = stub_client(tmp_path, monkeypatch, "agy", streaming(AGY_STREAM))
+    monkeypatch.setenv("ANTIGRAVITY_OAUTH_TOKEN", '{"refresh_token": "r"}')
+
+    asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    [called] = recorded_calls(calls)
+    kept = tmp_path / "workbench" / ".state" / "agy" / AGY_TOKEN.relative_to(".gemini")
+    assert called.agy_token == kept.read_text() == '{"refresh_token": "r"}'
+    assert kept.stat().st_mode & 0o777 == 0o600
+    assert "ANTIGRAVITY_OAUTH_TOKEN" not in called.secrets
+
+
+@pytest.mark.parametrize("variable", [None, ""], ids=["unset", "empty"])
+def test_agy_keeps_its_state_and_the_token_already_there_in_the_workbenchs_state(
+    tmp_path, monkeypatch, variable
+):
+    workbench = _workbench(tmp_path, None)
+    state = tmp_path / "workbench" / ".state" / "agy"
+    token = state / AGY_TOKEN.relative_to(".gemini")
+    token.parent.mkdir(parents=True)
+    token.write_text("{}")
+    keeps = (
+        "(Path.home() / '.gemini' / 'antigravity-cli' / 'conversations').mkdir()\n"
+        "(Path.home() / '.gemini' / 'config' / 'config.json').write_text('{}')\n"
+    )
+    calls = stub_client(tmp_path, monkeypatch, "agy", keeps + streaming(AGY_STREAM))
+    if variable is not None:
+        monkeypatch.setenv("ANTIGRAVITY_OAUTH_TOKEN", variable)
+
+    asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+    asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    first, again = recorded_calls(calls)
+    assert first.agy_token == again.agy_token == token.read_text() == "{}"
+    assert (state / "antigravity-cli" / "conversations").is_dir()
+    assert (state / "config" / "config.json").is_file()
+
+
+def test_agy_does_not_start_over_state_of_its_own_in_the_home(tmp_path, monkeypatch):
+    workbench = _workbench(tmp_path, None)
+    calls = stub_client(tmp_path, monkeypatch, "agy", streaming(AGY_STREAM))
+    own = tmp_path / "home" / AGY_TOKEN
+    own.parent.mkdir(parents=True)
+    own.write_text("{}")
+
+    result = asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    assert result.ending is StepEnding.FAILED
+    assert result.summary.startswith("agy could not start: ")
+    assert own.read_text() == "{}"
+    assert not calls.exists()
+
+
+def _agy_failed(error: str) -> dict[str, object]:
+    """The result agy streams for a run that ended in *error*, in conversation agy-2."""
+    return {
+        "event": "result",
+        "result": {
+            "conversation_id": "agy-2",
+            "status": "ERROR",
+            "response": "",
+            "error": error,
+            "num_turns": 1,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0},
+        },
+    }
+
+
+def test_an_agy_run_that_ends_in_an_error_fails_with_the_tail_of_what_it_said_why(
+    tmp_path, monkeypatch
+):
+    workbench = _workbench(tmp_path, None)
+    error = "model does-not-exist is not recognized"
+    stub_client(
+        tmp_path,
+        monkeypatch,
+        "agy",
+        streaming([_agy_failed(error)]) + f"sys.stderr.write('error: {error}\\n')\nsys.exit(1)",
+    )
+
+    result = asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    assert (result.ending, result.summary, result.session) == (
+        StepEnding.FAILED,
+        f"agy exited with code 1.\nerror: {error}",
+        "agy-2",
+    )
+    assert result.usage is not None and result.usage.delegated_run is not None
+    assert result.usage.delegated_run.outcome is DelegatedRunOutcome.FAILED
+
+
+#: The form of an agy turn error, with the details of a quota error assumed: no subscription was
+#: at hand to record a real one.
+_AGY_QUOTA = (
+    "agent executor error: generating and executing: Error 429, Message: You have exhausted "
+    "your quota on this model., Status: RESOURCE_EXHAUSTED, Details: {details}"
+)
+
+
+@pytest.mark.parametrize(
+    ("error", "ending", "resets_at"),
+    [
+        (
+            _AGY_QUOTA.format(
+                details="[map[@type:type.googleapis.com/google.rpc.ErrorInfo "
+                "metadata:map[quotaResetTimeStamp:2030-01-01T12:00:00Z] reason:QUOTA_EXHAUSTED]]"
+            ),
+            StepEnding.LIMITED,
+            datetime(2030, 1, 1, 12, tzinfo=UTC),
+        ),
+        (_AGY_QUOTA.format(details="[]"), StepEnding.FAILED, None),
+    ],
+    ids=["reset", "no-reset"],
+)
+def test_an_agy_step_out_of_quota_ends_limited_until_the_reset_its_error_names(
+    tmp_path, monkeypatch, error, ending, resets_at
+):
+    workbench = _workbench(tmp_path, None)
+    stub_client(tmp_path, monkeypatch, "agy", streaming([_agy_failed(error)]) + "sys.exit(1)")
+
+    result = asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    assert (result.ending, result.resets_at) == (ending, resets_at)
+
+
+def test_an_agy_run_past_its_timeout_is_killed_with_what_it_started_and_keeps_what_it_streamed(
+    tmp_path, monkeypatch
+):
+    workbench = _workbench(tmp_path, None)
+    started = (
+        "import subprocess\n"
+        "subprocess.Popen([sys.executable, '-c',"
+        ' \'import time; time.sleep(1.5); open("late", "w").close()\'],'
+        " start_new_session=True)\n"
+    )
+    partial = streaming(AGY_STREAM[:4]) + "sys.stdout.flush()\ntime.sleep(10)"
+    stub_client(tmp_path, monkeypatch, "agy", started + partial)
+    run_id = uuid4()
+    step = AGY_IMPLEMENT.model_copy(update={"timeout_seconds": 1})
+
+    async def scenario() -> StepResult:
+        result = await workbench.run(_command(run_id, step, PLAIN))
+        await asyncio.sleep(1.5)
+        return result
+
+    result = asyncio.run(scenario())
+
+    assert (result.ending, result.summary, result.session) == (
+        StepEnding.TIMED_OUT,
+        "Implemented issue 7.\nagy ran past its 1-second timeout and was killed.",
+        "agy-1",
+    )
+    assert not (_run_folder(tmp_path, run_id) / "late").exists()
+    assert _transcript(workbench, run_id).events == AGY_STREAM[:4]
 
 
 def test_a_long_transcript_is_read_a_page_at_a_time(tmp_path, monkeypatch):

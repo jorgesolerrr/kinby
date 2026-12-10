@@ -384,8 +384,13 @@ def test_an_agent_step_falls_back_to_another_engine_or_model(tmp_path):
     assert problems(tmp_path, files) == []
 
 
-def test_the_check_refuses_a_fallback_on_the_kinby_engine(tmp_path):
-    [problem] = problems(tmp_path, _falling_back("{ engine: kinby, model: anthropic:x }"))
+@pytest.mark.parametrize(
+    "fallback",
+    ["{ engine: kinby, model: anthropic:x }", "{ engine: agy, model: gemini-4-neon-high }"],
+    ids=["kinby", "agy"],
+)
+def test_the_check_refuses_a_fallback_on_the_kinby_engine_or_agy(tmp_path, fallback):
+    [problem] = problems(tmp_path, _falling_back(fallback))
 
     assert problem.startswith("factory.yaml: steps.0.agent.fallback.engine: Input should be")
 

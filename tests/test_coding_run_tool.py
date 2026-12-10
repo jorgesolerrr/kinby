@@ -25,6 +25,7 @@ from kinby.plugins.core import core_tools
 from tests.test_instance_code import turn
 from tests.test_routines import instance_at
 from tests.test_workbench_steps import (
+    AGY_STREAM,
     CLAUDE_STREAM,
     CODEX_STREAM,
     recorded_calls,
@@ -56,6 +57,20 @@ def _sign_in_claude(monkeypatch: pytest.MonkeyPatch) -> None:
 def _sign_in_codex(tmp_path: Path) -> None:
     (tmp_path / "codex").mkdir(exist_ok=True)
     (tmp_path / "codex" / "auth.json").write_text("{}")
+
+
+def _sign_in_agy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTIGRAVITY_OAUTH_TOKEN", "{}")
+
+
+def _sign_in(client: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    match client:
+        case "claude":
+            _sign_in_claude(monkeypatch)
+        case "codex":
+            _sign_in_codex(tmp_path)
+        case "agy":
+            _sign_in_agy(monkeypatch)
 
 
 def _names(instance: Instance) -> set[str]:
@@ -105,11 +120,12 @@ def test_a_turn_delegates_its_task_to_the_signed_in_client_in_the_workspace(tmp_
 def test_an_instance_with_no_coding_client_installed_has_no_delegation(tmp_path, monkeypatch):
     _sign_in_claude(monkeypatch)
     _sign_in_codex(tmp_path)
+    _sign_in_agy(monkeypatch)
 
     assert DELEGATE not in _names(_instance(tmp_path))
 
 
-@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("client", ["claude", "codex", "agy"])
 def test_an_instance_whose_client_is_installed_but_not_signed_in_has_no_delegation(
     tmp_path, monkeypatch, client
 ):
@@ -135,6 +151,29 @@ def test_codex_signs_in_with_the_auth_file_in_its_home(tmp_path, monkeypatch):
     _sign_in_codex(tmp_path)
 
     assert DELEGATE in _names(_instance(tmp_path))
+
+
+def test_agy_is_not_signed_in_by_an_empty_token_variable(tmp_path, monkeypatch):
+    stub_client(tmp_path, monkeypatch, "agy", streaming([]))
+    monkeypatch.setenv("ANTIGRAVITY_OAUTH_TOKEN", "")
+
+    assert DELEGATE not in _names(_instance(tmp_path))
+
+
+@pytest.mark.parametrize("signed_in", ["variable", "file"])
+def test_agy_signs_in_with_its_token_variable_or_the_token_file_in_the_instances_state(
+    tmp_path, monkeypatch, signed_in
+):
+    instance = _instance(tmp_path)
+    stub_client(tmp_path, monkeypatch, "agy", streaming([]))
+    if signed_in == "variable":
+        _sign_in_agy(monkeypatch)
+    else:
+        token = instance.manifest.state_dir / "agy" / "antigravity-cli" / "antigravity-oauth-token"
+        token.parent.mkdir(parents=True)
+        token.write_text("{}")
+
+    assert DELEGATE in _names(instance)
 
 
 def test_with_two_clients_signed_in_the_call_names_the_one_it_delegates_to(tmp_path, monkeypatch):
@@ -192,6 +231,7 @@ def test_the_coding_run_is_recorded_beside_the_turn_and_outside_its_tokens(tmp_p
     [
         ("claude", CLAUDE_STREAM, "claude-1", ["--resume", "claude-1"]),
         ("codex", CODEX_STREAM, "codex-1", ["exec", "resume", "codex-1", "-"]),
+        ("agy", AGY_STREAM, "agy-1", ["--conversation", "agy-1"]),
     ],
 )
 def test_a_delegation_given_a_session_continues_it(
@@ -199,10 +239,7 @@ def test_a_delegation_given_a_session_continues_it(
 ):
     instance = _instance(tmp_path)
     calls = stub_client(tmp_path, monkeypatch, client, streaming(stream))
-    if client == "claude":
-        _sign_in_claude(monkeypatch)
-    else:
-        _sign_in_codex(tmp_path)
+    _sign_in(client, tmp_path, monkeypatch)
 
     returned = asyncio.run(_delegate(instance, [], task="Repair it.", session=session))
 
@@ -241,6 +278,42 @@ def test_a_continued_session_reports_only_the_tokens_its_own_run_spent(tmp_path,
         run.cache_read_tokens,
         run.cache_creation_tokens,
     ) == (60, 15, 0, 10)
+
+
+def test_a_continued_agy_conversation_reports_only_the_tokens_its_own_run_spent(
+    tmp_path, monkeypatch
+):
+    instance = _instance(tmp_path)
+    stub_client(tmp_path, monkeypatch, "agy", streaming(AGY_STREAM))
+    _sign_in_agy(monkeypatch)
+    thread_id = uuid4()
+    earlier = DelegatedRun(
+        usage_source=UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+        client="agy",
+        models=["gemini-4-neon-high"],
+        input_tokens=100,
+        output_tokens=5,
+        cache_read_tokens=50,
+        duration_ms=1_000,
+        client_turns=1,
+        outcome=DelegatedRunOutcome.COMPLETED,
+        session="agy-1",
+    )
+    log = EventLog(instance.manifest.state_dir)
+    asyncio.run(log.append(thread_id, uuid4(), RunDelegated(run=earlier)))
+    reported: list[DelegatedRun] = []
+
+    returned = asyncio.run(
+        _delegate(instance, reported, thread_id, task="Repair it.", session="agy-1")
+    )
+
+    [run] = reported
+    assert (returned["client"], returned["ending"], run.usage_source) == (
+        "agy",
+        "completed",
+        UsageSource.ANTIGRAVITY_SUBSCRIPTION,
+    )
+    assert (run.input_tokens, run.output_tokens, run.cache_read_tokens) == (60, 15, 0)
 
 
 def test_a_delegation_the_plan_refused_returns_limited_until_its_window_resets(

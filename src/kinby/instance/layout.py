@@ -18,6 +18,8 @@ GRAPH_DIR = "graph"
 WORKSPACE_DIR = "workspace"
 STATE_DIR = ".state"
 CLAUDE_DIR = "claude"
+#: Where agy keeps its config, conversations and token, in the state dir.
+AGY_DIR = "agy"
 RUNTIME_LOCK_NAME = "runtime.lock"
 GITIGNORE_NAME = ".gitignore"
 ROUTINE_FILE = "ROUTINE.md"
