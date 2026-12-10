@@ -4826,6 +4826,8 @@ class Engine(StrEnum):
     KINBY = "kinby"
     CLAUDE = "claude"
     CODEX = "codex"
+    #: The Antigravity CLI.
+    AGY = "agy"
 
 
 #: A model a coding client runs, by a name or alias the client accepts, such as

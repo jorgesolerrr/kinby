@@ -21,6 +21,7 @@ from kinby.contracts import (
     FACTORY_CHECK,
     FACTORY_GET,
     FACTORY_STEP_OFF_SET,
+    FACTORY_STEP_SAVE,
     LINE_HAND_IN,
     LINE_SETUP,
     LINE_SETUP_DESCRIBE,
@@ -38,6 +39,7 @@ from kinby.contracts import (
     FactoryRunOrigin,
     FactoryRunStatus,
     FactoryStepOffSetCommand,
+    FactoryStepSaveCommand,
     IntakeRunCommand,
     Line,
     LineHandInCommand,
@@ -890,6 +892,36 @@ def test_turning_review_on_sends_changes_back_to_a_fix_that_resumes_the_implemen
         assert fixes == [fix, fix]
         _, publish = control.steps[-1]
         assert publish.results["reviewed"] is True
+
+    asyncio.run(scenario())
+
+
+def test_a_hub_turns_review_on_with_agy_running_gemini_4_neon(tmp_path):
+    client = hub_client(fresh_hub(tmp_path / "hub"))
+    review = {
+        "id": "review",
+        "kind": "agent",
+        "engine": "agy",
+        "model": "gemini-4-neon-high",
+        "effort": "high",
+        "prompt": "prompts/review.md",
+        "check": "read_review_verdict",
+        "requires": ["branch", "base"],
+        "results": {"reviewed": "bool"},
+        "outcomes": {"clean": "next", "changes": {"back": "fix", "max": 2}},
+    }
+
+    async def scenario() -> None:
+        shipped = await client.call(FACTORY_GET, FactoryGetCommand(name="software"))
+        assert isinstance(shipped, FactoryResult)
+
+        saved = await client.call(
+            FACTORY_STEP_SAVE,
+            FactoryStepSaveCommand(name="software", step=review, hash=shipped.hash),
+        )
+
+        assert isinstance(saved, FactoryResult), saved
+        assert "    engine: agy\n    model: gemini-4-neon-high\n" in saved.files["factory.yaml"]
 
     asyncio.run(scenario())
 

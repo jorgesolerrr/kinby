@@ -384,6 +384,20 @@ def test_an_agent_step_falls_back_to_another_engine_or_model(tmp_path):
     assert problems(tmp_path, files) == []
 
 
+def test_an_agy_step_names_a_model_and_effort_and_falls_back_either_way(tmp_path):
+    files = _falling_back("{ engine: agy, model: gemini-4-neon-xhigh }")
+    files = files | {
+        "factory.yaml": files["factory.yaml"].replace(
+            "    engine: kinby\n",
+            "    engine: agy\n    model: gemini-4-neon-high\n    effort: high\n"
+            "    fallback: { engine: codex }\n",
+            1,
+        )
+    }
+
+    assert problems(tmp_path, files) == []
+
+
 def test_the_check_refuses_a_fallback_on_the_kinby_engine(tmp_path):
     [problem] = problems(tmp_path, _falling_back("{ engine: kinby, model: anthropic:x }"))
 

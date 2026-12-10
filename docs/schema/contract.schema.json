@@ -2054,7 +2054,8 @@
       "enum": [
         "kinby",
         "claude",
-        "codex"
+        "codex",
+        "agy"
       ],
       "title": "Engine",
       "type": "string"

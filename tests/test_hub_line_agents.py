@@ -34,6 +34,7 @@ from tests.test_factory_runs import settled
 from tests.test_factory_waits import limited
 from tests.test_hub import FakeControl, FakeRuntime, hub_at, hub_client
 from tests.test_hub_factories import HOOKS, write_factory
+from tests.test_hub_line_budgets import _updated
 from tests.test_hub_line_runs import _handed_in, _line
 from tests.test_hub_lines import _home
 from tests.test_hub_notices import PUBLIC_URL
@@ -380,6 +381,112 @@ def test_a_later_step_continues_a_fallbacks_session_on_the_same_engine(tmp_path)
         assert (fallback.step.model, fallback.step.resume) == ("sonnet", None)
         assert isinstance(fix.step, ClientStepRun)
         assert fix.step.resume == "claude-2"
+
+    asyncio.run(scenario())
+
+
+#: The tickets factory on agy, its implement step falling back to Claude Code.
+ON_AGY = AGENTS | {
+    "factory.yaml": AGENTS["factory.yaml"]
+    .replace("engine: claude", "engine: agy")
+    .replace("model: claude-opus-5-5", "model: gemini-4-neon-high")
+    .replace("    timeout: 90m\n", "    timeout: 90m\n    fallback: { engine: claude }\n", 1)
+}
+
+
+def test_an_agy_step_resumes_the_session_of_an_earlier_agy_step(tmp_path):
+    control = FakeControl()
+    control.step_results = [StepResult(ending=StepEnding.CLEAN, session="agy-1")]
+    runtime = FakeRuntime()
+    hub = _hub(tmp_path, control, runtime, ON_AGY)
+    client = hub_client(hub)
+
+    async def scenario() -> None:
+        await _home(hub)
+        line = await _line(client, runtime)
+
+        run = await _handed_in(client, line, 12)
+        await settled(hub, run.run_id)
+
+        [(_, implement), (_, fix)] = control.steps
+        assert implement.step == ClientStepRun(
+            client=CodingClient.AGY,
+            prompt="Implement the issue.\n",
+            timeout_seconds=5400,
+            model="gemini-4-neon-high",
+            effort=ReasoningEffort.HIGH,
+        )
+        assert isinstance(fix.step, ClientStepRun)
+        assert (fix.step.client, fix.step.resume) == (CodingClient.AGY, "agy-1")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("files", "fallback", "fix"),
+    [
+        (
+            _falling_back("{ engine: agy, model: gemini-4-neon-xhigh }"),
+            (CodingClient.AGY, "gemini-4-neon-xhigh"),
+            CodingClient.CLAUDE,
+        ),
+        (ON_AGY, (CodingClient.CLAUDE, None), CodingClient.AGY),
+    ],
+    ids=["claude-to-agy", "agy-to-claude"],
+)
+def test_a_limited_step_switches_between_agy_and_another_engine_and_the_next_starts_afresh(
+    tmp_path, files, fallback, fix
+):
+    control = FakeControl()
+    control.step_results = [
+        limited(timedelta(hours=1)),
+        StepResult(ending=StepEnding.CLEAN, session="fallback-1"),
+    ]
+    runtime = FakeRuntime()
+    hub = _hub(tmp_path, control, runtime, files)
+    client = hub_client(hub)
+
+    async def scenario() -> None:
+        await _home(hub)
+        line = await _line(client, runtime)
+
+        run = await _handed_in(client, line, 12)
+        done = await settled(hub, run.run_id)
+
+        assert done.run.status is FactoryRunStatus.DONE
+        [_, (_, fell_back), (_, fixed)] = control.steps
+        assert isinstance(fell_back.step, ClientStepRun)
+        assert (fell_back.step.client, fell_back.step.model) == fallback
+        assert isinstance(fixed.step, ClientStepRun)
+        assert (fixed.step.client, fixed.step.resume) == (fix, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("line_model", "model"),
+    [("google:gemini-4-neon-high", "gemini-4-neon-high"), ("anthropic:claude-sonnet-5", None)],
+    ids=["google", "anthropic"],
+)
+def test_an_agy_step_naming_no_model_takes_the_lines_only_when_it_is_googles(
+    tmp_path, line_model, model
+):
+    files = ON_AGY | {
+        "factory.yaml": ON_AGY["factory.yaml"].replace("    model: gemini-4-neon-high\n", "")
+    }
+    control = FakeControl()
+    runtime = FakeRuntime()
+    hub = _hub(tmp_path, control, runtime, files)
+    client = hub_client(hub)
+
+    async def scenario() -> None:
+        await _home(hub)
+        line = await _updated(client, await _line(client, runtime), model=line_model)
+
+        await settled(hub, (await _handed_in(client, line, 12)).run_id)
+
+        steps = [command.step for _, command in control.steps]
+        assert [step.model for step in steps if isinstance(step, ClientStepRun)] == [model, model]
 
     asyncio.run(scenario())
 

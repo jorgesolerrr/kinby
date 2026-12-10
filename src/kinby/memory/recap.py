@@ -25,12 +25,12 @@ from pydantic import (
 
 from kinby.contracts import (
     CompletionOutcome,
+    Engine,
     EventType,
     MemoryRecapped,
     MessageDelta,
     NodeId,
     RoutineOrigin,
-    RunDelegated,
     RunStop,
     RunStopped,
     StepAttempt,
@@ -295,9 +295,7 @@ class RecapWriter:
         }
         stop, recorded_on = stops[request.generation]
         manifest = reload_manifest(self._instance, model_override=self._model_override)
-        digests = await asyncio.to_thread(
-            _session_digests, manifest.state_dir / CLAUDE_DIR, stop, events
-        )
+        digests = await asyncio.to_thread(_session_digests, manifest.state_dir / CLAUDE_DIR, stop)
         if manifest.memory.recap is RecapPolicy.TRACE_ONLY:
             changed = dict.fromkeys(
                 path
@@ -594,19 +592,13 @@ def _run_frame(
     )
 
 
-def _session_digests(
-    claude_dir: Path, stop: RunStop, events: list[Event]
-) -> list[SessionDigest | MissingSession]:
-    """A digest of each Claude session *stop*'s attempts ran in. Codex sessions have none yet."""
-    codex = {
-        event.payload.run.session
-        for event in events
-        if isinstance(event.payload, RunDelegated) and event.payload.run.client == "codex"
-    }
+def _session_digests(claude_dir: Path, stop: RunStop) -> list[SessionDigest | MissingSession]:
+    """A digest of each Claude session *stop*'s attempts ran in. Other coding clients' sessions
+    have none yet."""
     sessions = dict.fromkeys(
         attempt.session
         for attempt in stop.attempts
-        if attempt.session is not None and attempt.session not in codex
+        if attempt.session is not None and attempt.engine is Engine.CLAUDE
     )
     return [digest_session(claude_dir, session) for session in sessions]
 
