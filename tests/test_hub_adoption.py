@@ -45,6 +45,7 @@ from tests.test_hub import (
     finished_operation,
     hub_at,
     hub_client,
+    instance_environment,
 )
 from tests.test_hub_recovery import claim_storage
 from tests.test_hub_routing import SIGNATURE, recording_instance
@@ -255,9 +256,10 @@ def test_the_handoff_drains_the_previous_runtime_before_it_starts_the_replacemen
             coder_storage(directory), key=lambda item: item.destination
         )
         assert hub.registry.signal_alias() == accepted.instance_id
-        secrets = (directory / ".env").read_text(encoding="utf-8")
-        assert GITHUB_TOKEN in secrets
-        assert OLD_CONTROL_TOKEN not in secrets
+        secrets = instance_environment(hub, accepted.instance_id)
+        assert secrets["GITHUB_TOKEN"] == GITHUB_TOKEN
+        assert secrets[CONTROL_TOKEN_VARIABLE] == spec.env[CONTROL_TOKEN_VARIABLE]
+        assert not (directory / ".env").exists()
 
     asyncio.run(scenario())
 
@@ -635,6 +637,8 @@ def test_a_handoff_interrupted_before_ownership_moved_names_the_owner_of_the_dat
             control=FakeControl(),
         )
         recovery = await reopened.recover()
+        # The previous runtime still owns the data, so its .env stays where it reads it.
+        assert (directory / ".env").exists()
         client = hub_client(reopened)
         listed = await client.call(INSTANCE_LIST, InstanceListCommand())
         adopted_again = await adopted(client, directory, CODER_CONTAINER)

@@ -23,6 +23,7 @@ from kinby.contracts import (
     Scope,
 )
 from kinby.core.contract_server import CONTROL_TOKEN_VARIABLE
+from kinby.hub.secrets import staging_path
 from tests.test_hub import (
     FakeControl,
     FakeImages,
@@ -172,7 +173,7 @@ def test_an_invalid_variable_name_fails_the_operation_and_replaces_nothing(tmp_p
         assert outcome.detail == 'Invalid environment variable name: "BAD KEY".'
         environment = instance_environment(hub, created.instance_id)
         assert environment["PROVIDER_TOKEN"] == "first-value"
-        assert not (hub.instances_directory / str(created.instance_id) / ".env.replacing").exists()
+        assert not staging_path(hub.instance_secrets.path(created.instance_id)).exists()
 
     asyncio.run(scenario())
 
@@ -287,13 +288,13 @@ def test_a_failed_write_keeps_the_previous_secrets_whole_and_stays_inspectable(
         hub = hub_at(tmp_path / "hub", images=FakeImages())
         client = hub_client(hub)
         created = await created_instance(client, secrets={"PROVIDER_TOKEN": "first-value"})
-        instance_path = hub.instances_directory / str(created.instance_id)
+        secrets = hub.instance_secrets.path(created.instance_id)
         original = os.open
 
         def refuse_to_write(path: object, *arguments: object, **options: object) -> int:
             """Stand in for the disk failing under the write: nothing else can trigger it."""
             named = Path(path) if isinstance(path, str | Path) else None
-            if named is not None and named.parent == instance_path:
+            if named is not None and named.parent == secrets.parent:
                 raise OSError(f"no space left on device while writing {_SENTINEL}")
             return original(path, *arguments, **options)  # ty: ignore[invalid-argument-type]
 
@@ -314,7 +315,7 @@ def test_a_failed_write_keeps_the_previous_secrets_whole_and_stays_inspectable(
         assert "no space left on device" in outcome.detail
         assert [step.name for step in outcome.steps] == ["secrets"]
         assert instance_environment(hub, created.instance_id)["PROVIDER_TOKEN"] == "first-value"
-        assert sorted(path.name for path in instance_path.glob(".env*")) == [".env"]
+        assert list(secrets.parent.glob(f"{secrets.name}*")) == [secrets]
 
     asyncio.run(scenario())
 
@@ -327,12 +328,12 @@ def test_a_failed_rename_removes_the_staging_file_and_keeps_the_previous_secrets
         hub = hub_at(tmp_path / "hub", images=FakeImages())
         client = hub_client(hub)
         created = await created_instance(client, secrets={"PROVIDER_TOKEN": "first-value"})
-        instance_path = hub.instances_directory / str(created.instance_id)
+        secrets = hub.instance_secrets.path(created.instance_id)
         original = Path.replace
 
         def refuse_rename(path: Path, target: Path) -> Path:
             """Stand in for the rename failing after the staging file is written."""
-            if path.name == ".env.replacing":
+            if path == staging_path(secrets):
                 raise OSError("cross-device rename failed")
             return original(path, target)
 
@@ -352,6 +353,6 @@ def test_a_failed_rename_removes_the_staging_file_and_keeps_the_previous_secrets
         assert _SENTINEL not in outcome.detail
         assert "cross-device rename failed" in outcome.detail
         assert instance_environment(hub, created.instance_id)["PROVIDER_TOKEN"] == "first-value"
-        assert sorted(path.name for path in instance_path.glob(".env*")) == [".env"]
+        assert list(secrets.parent.glob(f"{secrets.name}*")) == [secrets]
 
     asyncio.run(scenario())

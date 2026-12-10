@@ -329,7 +329,7 @@ def test_an_api_key_set_from_the_setup_card_reads_set(tmp_path):
         hub = setup_hub(tmp_path, FakeImages(declared=writer()))
         instance_id = (await created_writer(hub)).instance_id
         # An instance whose secrets lost the key, which only a hand edit can bring about.
-        (hub.instances_directory / str(instance_id) / ".env").write_text("")
+        hub.instance_secrets.write(instance_id, {})
         hold_search_key(hub, instance_id)
         missing = await setup_of(hub, instance_id)
 

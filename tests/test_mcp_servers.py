@@ -5,7 +5,7 @@ import asyncio
 import json
 import os
 import sys
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -73,6 +73,16 @@ def echo(
             "tool_states": dict.fromkeys(loaded, ToolState.LOADED),
         }
     )
+
+
+@pytest.fixture(autouse=True)
+def environment() -> Iterator[None]:
+    """Each turn loads the instance's .env into the process environment, as boot does, and the
+    servers read their variables from there too, so no test leaves its secrets to the next."""
+    kept = os.environ.copy()
+    yield
+    os.environ.clear()
+    os.environ.update(kept)
 
 
 @pytest.fixture(autouse=True)
@@ -329,6 +339,32 @@ def test_a_local_server_sees_its_declared_variables_and_no_other_env_key(
     seen = json.loads(result(payloads).output)
     assert seen["ECHO_KEY"] == "declared"
     assert "OTHER_SECRET" not in seen
+
+
+def test_a_managed_instance_without_an_env_file_fills_variables_from_its_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    instance = instance_at(tmp_path)
+    monkeypatch.setenv("ECHO_KEY", "from-the-hub")
+    pick(instance, echo=echo("arguments", args=("--key", "${ECHO_KEY}")))
+
+    payloads = asyncio.run(turn(instance, [("echo__arguments", {})], PermissionMode.FULL_ACCESS))
+
+    assert not (tmp_path / ".env").exists()
+    assert json.loads(result(payloads).output) == ["--key", "from-the-hub"]
+
+
+def test_a_local_instance_reads_an_edit_to_its_env_file_over_the_value_loaded_at_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    instance = instance_at(tmp_path)
+    monkeypatch.setenv("ECHO_KEY", "loaded-at-boot")
+    (tmp_path / ".env").write_text("ECHO_KEY=edited\n", encoding="utf-8")
+    pick(instance, echo=echo("arguments", args=("--key", "${ECHO_KEY}")))
+
+    payloads = asyncio.run(turn(instance, [("echo__arguments", {})], PermissionMode.FULL_ACCESS))
+
+    assert json.loads(result(payloads).output) == ["--key", "edited"]
 
 
 def test_an_env_value_takes_the_instances_secret_its_default_or_stays_as_written(

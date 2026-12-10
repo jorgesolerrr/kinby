@@ -2,10 +2,15 @@
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+from uuid import UUID
+
+from dotenv import dotenv_values
 
 from kinby.contracts import HubSecretName
 from kinby.core.errors import HubSecretNotFound
+from kinby.instance.layout import ENV_NAME
 
 
 def write_protected(path: Path, body: str) -> None:
@@ -61,3 +66,60 @@ class HubSecrets:
 
     def _write(self, secrets: dict[HubSecretName, str]) -> None:
         replace_protected(self._path, json.dumps(secrets))
+
+
+class InstanceSecrets:
+    """Each managed instance's and workbench's secrets, in a protected `.env` of its own beside the
+    instance registry, outside the directory its container mounts at /instance (ADR 0139)."""
+
+    def __init__(self, directory: Path) -> None:
+        self._directory = directory
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # A replacement the process died in the middle of leaves its values in a second copy.
+        for staging in directory.glob("*.replacing"):
+            staging.unlink()
+
+    def path(self, instance_id: UUID) -> Path:
+        return self._directory / f"{instance_id}{ENV_NAME}"
+
+    def values(self, instance_id: UUID) -> dict[str, str]:
+        return _read_dotenv(self.path(instance_id))
+
+    def write(self, instance_id: UUID, secrets: Mapping[str, str]) -> None:
+        """Replace every secret the instance holds with *secrets*."""
+        replace_protected(self.path(instance_id), _dotenv(secrets))
+
+    def merge(self, instance_id: UUID, secrets: Mapping[str, str]) -> None:
+        """Replace the named secrets and keep the rest."""
+        self.write(instance_id, self.values(instance_id) | dict(secrets))
+
+    def copy(self, instance_id: UUID, directory: Path) -> None:
+        """Merge in the `.env` the instance's *directory* holds, if it holds one."""
+        if (legacy := directory / ENV_NAME).exists():
+            self.merge(instance_id, _read_dotenv(legacy))
+
+    def take(self, instance_id: UUID, directory: Path) -> None:
+        """Move the `.env` the instance's *directory* holds in, and leave no copy there."""
+        self.copy(instance_id, directory)
+        legacy = directory / ENV_NAME
+        legacy.unlink(missing_ok=True)
+        staging_path(legacy).unlink(missing_ok=True)
+
+    def delete(self, instance_id: UUID) -> None:
+        self.path(instance_id).unlink(missing_ok=True)
+
+
+def _read_dotenv(path: Path) -> dict[str, str]:
+    return {
+        name: value
+        for name, value in dotenv_values(path, interpolate=False).items()
+        if value is not None
+    }
+
+
+def _dotenv(secrets: Mapping[str, str]) -> str:
+    return "".join(f"{name}={_dotenv_value(value)}\n" for name, value in secrets.items())
+
+
+def _dotenv_value(value: str) -> str:
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"

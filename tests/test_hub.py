@@ -12,7 +12,6 @@ from uuid import UUID, uuid4
 
 import pytest
 from aiohttp import web
-from dotenv import dotenv_values
 
 from kinby.cli.client import ContractClient
 from kinby.contracts import (
@@ -574,18 +573,12 @@ async def created_instance(
 
 def hold_search_key(hub: Hub, instance_id: UUID) -> None:
     """Give one instance the key its web search waits on, which leaves it pending otherwise."""
-    with (hub.instances_directory / str(instance_id) / ".env").open("a", encoding="utf-8") as env:
-        env.write("BRAVE_API_KEY='brave-key'\n")
+    hub.instance_secrets.merge(instance_id, {"BRAVE_API_KEY": "brave-key"})
 
 
 def instance_environment(hub: Hub, instance_id: UUID) -> dict[str, str]:
     """Read the secrets file the hub wrote for one instance."""
-    path = hub.instances_directory / str(instance_id) / ".env"
-    return {
-        name: value
-        for name, value in dotenv_values(path, interpolate=False).items()
-        if value is not None
-    }
+    return hub.instance_secrets.values(instance_id)
 
 
 async def started_instance(
@@ -656,7 +649,6 @@ def test_create_prepares_a_stopped_vanilla_instance_and_survives_reopening(tmp_p
         serve = inspect_instance(instance_path).manifest.serve
         assert serve is not None
         assert (serve.host, serve.port) == ("0.0.0.0", 8787)
-        assert (instance_path / ".env").stat().st_mode & 0o777 == 0o600
         assert not any((instance_path / ".state").iterdir())
         assert "private-value" not in (tmp_path / "hub" / "registry.sqlite").read_bytes().decode(
             "utf-8", errors="ignore"
@@ -863,6 +855,7 @@ def test_a_failed_container_create_removes_the_published_directory(tmp_path):
         assert outcome.state is OperationState.FAILED
         assert outcome.detail == "Conflict. The container name is in use."
         assert not (tmp_path / "hub" / "instances" / str(accepted.instance_id)).exists()
+        assert not hub.instance_secrets.path(accepted.instance_id).exists()
         record = hub.registry.instance(accepted.instance_id)
         assert record is not None
         assert record.storage == ()
@@ -1167,15 +1160,12 @@ def test_each_instance_gets_its_own_control_token_and_never_the_access_token(tmp
         access_token = hub.access.issue()
         assert access_token is not None
         client = _client(hub)
-        paths = []
-        for name in ("alice", "bob"):
-            created = await created_instance(client, name=name)
-            paths.append(tmp_path / "hub" / "instances" / str(created.instance_id))
+        ids = [(await created_instance(client, name=name)).instance_id for name in ("alice", "bob")]
 
         tokens = [spec.env["KINBY_CONTROL_TOKEN"] for spec in runtime.created]
         assert len(set(tokens)) == 2
-        for path, token in zip(paths, tokens, strict=True):
-            environment = (path / ".env").read_text(encoding="utf-8")
+        for instance_id, token in zip(ids, tokens, strict=True):
+            environment = hub.instance_secrets.path(instance_id).read_text(encoding="utf-8")
             assert f"KINBY_CONTROL_TOKEN='{token}'" in environment
             assert access_token not in environment
         assert all(access_token not in spec.env.values() for spec in runtime.created)

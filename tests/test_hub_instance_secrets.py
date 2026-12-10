@@ -1,0 +1,141 @@
+"""Instance secrets live beside the instance registry, never in the directory a container mounts at
+/instance (ADR 0139)."""
+
+import asyncio
+from pathlib import Path
+from uuid import UUID
+
+from kinby.contracts import (
+    INSTANCE_ADOPT,
+    INSTANCE_RECREATE,
+    InstanceAdoptCommand,
+    InstanceRecreateCommand,
+    LifecycleOperationResult,
+    OperationState,
+)
+from kinby.hub import Hub
+from tests.test_hub import (
+    FakeControl,
+    FakeImages,
+    FakeRuntime,
+    created_instance,
+    finished_operation,
+    hub_at,
+    hub_client,
+    instance_environment,
+)
+from tests.test_hub_adoption import CODER_CONTAINER, existing_coder
+from tests.test_hub_deletion import deleted, previewed
+from tests.test_hub_removal import removed
+from tests.test_hub_workbenches import created as created_workbench
+
+
+def _directory(hub: Hub, instance_id: UUID) -> Path:
+    return hub.instances_directory / str(instance_id)
+
+
+def _leave_legacy_env(hub: Hub, instance_id: UUID, body: str) -> None:
+    """Put the instance as a hub from before ADR 0139 left it: its secrets in its own directory."""
+    hub.instance_secrets.path(instance_id).unlink()
+    (_directory(hub, instance_id) / ".env").write_text(body, encoding="utf-8")
+
+
+def test_a_created_instance_holds_its_secrets_in_a_protected_file_outside_its_directory(
+    tmp_path,
+):
+    async def scenario() -> None:
+        hub = hub_at(tmp_path / "hub")
+        created = await created_instance(hub_client(hub), secrets={"PROVIDER_TOKEN": "private"})
+
+        path = hub.instance_secrets.path(created.instance_id)
+        assert path.parent == tmp_path / "hub" / "secrets"
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert instance_environment(hub, created.instance_id)["PROVIDER_TOKEN"] == "private"
+        assert list(_directory(hub, created.instance_id).glob(".env*")) == []
+
+    asyncio.run(scenario())
+
+
+def test_a_created_workbench_holds_its_secrets_outside_its_directory(tmp_path):
+    async def scenario() -> None:
+        hub = hub_at(tmp_path / "hub")
+        workbench_id = (await created_workbench(hub_client(hub))).workbench_id
+
+        assert instance_environment(hub, workbench_id)["GH_TOKEN"] == "ghp-secret"
+        assert list(_directory(hub, workbench_id).glob(".env*")) == []
+
+    asyncio.run(scenario())
+
+
+def test_recovery_moves_a_legacy_env_out_of_the_instance_directory(tmp_path):
+    async def scenario() -> None:
+        runtime = FakeRuntime()
+        hub = hub_at(tmp_path / "hub", runtime=runtime)
+        created = await created_instance(hub_client(hub))
+        _leave_legacy_env(hub, created.instance_id, "PROVIDER_TOKEN='legacy'\n")
+        hub.close()
+
+        reopened = hub_at(tmp_path / "hub", runtime=runtime)
+        await reopened.recover()
+
+        assert instance_environment(reopened, created.instance_id) == {"PROVIDER_TOKEN": "legacy"}
+        assert list(_directory(reopened, created.instance_id).glob(".env*")) == []
+        reopened.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_recreation_moves_a_legacy_env_into_the_new_container(tmp_path):
+    async def scenario() -> None:
+        runtime = FakeRuntime()
+        hub = hub_at(tmp_path / "hub", runtime=runtime)
+        client = hub_client(hub)
+        created = await created_instance(client)
+        _leave_legacy_env(hub, created.instance_id, "PROVIDER_TOKEN='legacy'\n")
+
+        accepted = await client.call(
+            INSTANCE_RECREATE, InstanceRecreateCommand(instance_id=created.instance_id)
+        )
+        assert isinstance(accepted, LifecycleOperationResult)
+        assert (await finished_operation(client, accepted)).state is OperationState.SUCCEEDED
+
+        assert runtime.created[-1].env["PROVIDER_TOKEN"] == "legacy"
+        assert list(_directory(hub, created.instance_id).glob(".env*")) == []
+
+    asyncio.run(scenario())
+
+
+def test_deleting_a_removed_instance_deletes_its_secrets(tmp_path):
+    async def scenario() -> None:
+        hub = hub_at(tmp_path / "hub", images=FakeImages())
+        client = hub_client(hub)
+        created = await created_instance(client)
+        await removed(client, created)
+
+        outcome = await deleted(client, await previewed(client, created))
+
+        assert outcome.state is OperationState.SUCCEEDED
+        assert not hub.instance_secrets.path(created.instance_id).exists()
+
+    asyncio.run(scenario())
+
+
+def test_a_handoff_whose_drain_fails_leaves_the_secrets_with_the_previous_runtime(tmp_path):
+    async def scenario() -> None:
+        runtime = FakeRuntime()
+        hub = hub_at(tmp_path / "hub", runtime=runtime, control=FakeControl(refuses=True))
+        directory = existing_coder(runtime, tmp_path / "box" / "coder")
+        client = hub_client(hub)
+        secrets = (directory / ".env").read_text(encoding="utf-8")
+
+        accepted = await client.call(
+            INSTANCE_ADOPT,
+            InstanceAdoptCommand(path=directory, runtime_id=CODER_CONTAINER, relinquished=True),
+        )
+        assert isinstance(accepted, LifecycleOperationResult)
+
+        assert (await finished_operation(client, accepted)).state is OperationState.FAILED
+        assert (directory / ".env").read_text(encoding="utf-8") == secrets
+        assert not hub.instance_secrets.path(accepted.instance_id).exists()
+
+    asyncio.run(scenario())

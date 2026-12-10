@@ -534,7 +534,6 @@ def test_a_restoration_reports_a_missing_workbench_directory(tmp_path):
         workbench_id = (await created(client)).workbench_id
         await removed(client, workbench_id)
         directory = hub.instances_directory / str(workbench_id)
-        (directory / ".env").unlink()
         directory.rmdir()
 
         restore = await client.call(
