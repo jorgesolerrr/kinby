@@ -6,12 +6,13 @@ The stream only ever describes the run. Whether the step did its work is its hoo
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 import re
 import shutil
-from collections.abc import Iterable
-from contextlib import suppress
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from functools import partial
@@ -43,6 +44,8 @@ _AGY_TOKEN_VARIABLE = "ANTIGRAVITY_OAUTH_TOKEN"
 #: Where agy keeps its conversations and token, and its config, under the home's ``.gemini``.
 _AGY_DIRS = ("antigravity-cli", "config")
 _AGY_TOKEN = Path("antigravity-cli") / "antigravity-oauth-token"
+#: Held shared by each agy run while it runs, and exclusive to point the links elsewhere.
+_AGY_LOCK = "kinby-agy.lock"
 #: The variables each client never sees: the API keys it bills over its subscription login when
 #: both are set, and agy's token, which agy reads from its own file.
 _WITHHELD = {
@@ -163,14 +166,16 @@ async def _run(
     transcript: Path | None,
 ) -> tuple[CodingRun, str]:
     """One run of *client*, killed at the event loop's *deadline*, and its error output."""
+    held = ExitStack()
     if client is CodingClient.AGY:
         try:
-            _keep_agy_state(state_dir)
+            held.enter_context(_keep_agy_state(state_dir))
         except OSError as exc:
             return CodingRun(StepEnding.FAILED, f"agy could not start: {exc}", None, None, None), ""
     # Files rather than pipes: a task the client leaves running can hold a pipe open, and what
     # a killed client wrote survives it.
     with (
+        held,
         TemporaryFile() as stdin,
         TemporaryFile() if transcript is None else transcript.open("w+b") as stdout,
         TemporaryFile() as stderr,
@@ -315,27 +320,47 @@ def _input(client: CodingClient, prompt: str) -> str:
     return prompt
 
 
-def _keep_agy_state(state_dir: Path) -> None:
+@contextmanager
+def _keep_agy_state(state_dir: Path) -> Iterator[None]:
     """Keep agy's config, conversations and token in *state_dir*, which outlives the container,
-    with the token the instance holds, if any. An empty token is none.
+    with the token the instance holds, if any, while agy runs. An empty token is none.
 
     Only the home moves where agy keeps them, and the commands agy runs share its home. So those
-    places in the home link to *state_dir* instead.
+    places in the home link to *state_dir* instead. Instances that share a home share the links:
+    a run holds a shared lock on them until agy exits, and points them at its own *state_dir*
+    only while no other run holds it, failing when another instance's agy is running.
     """
     kept = (state_dir / AGY_DIR).absolute()
+    gemini = Path.home() / ".gemini"
     for name in _AGY_DIRS:
         (kept / name).mkdir(parents=True, exist_ok=True)
-        link = Path.home() / ".gemini" / name
-        if link.is_symlink() and link.readlink() == kept / name:
-            continue
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.unlink(missing_ok=True)
-        link.symlink_to(kept / name, target_is_directory=True)
-    if token := os.environ.get(_AGY_TOKEN_VARIABLE):
-        path = kept / _AGY_TOKEN
-        path.touch(mode=0o600)
-        path.chmod(0o600)
-        path.write_text(token)
+    gemini.mkdir(parents=True, exist_ok=True)
+    fd = os.open(gemini / _AGY_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        while not all(_links_to(gemini / name, kept / name) for name in _AGY_DIRS):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise OSError("agy is running for another instance that shares this home") from None
+            for name in _AGY_DIRS:
+                link = gemini / name
+                link.unlink(missing_ok=True)
+                link.symlink_to(kept / name, target_is_directory=True)
+            # Not atomic, so the loop checks the links again under the shared lock.
+            fcntl.flock(fd, fcntl.LOCK_SH)
+        if token := os.environ.get(_AGY_TOKEN_VARIABLE):
+            path = kept / _AGY_TOKEN
+            path.touch(mode=0o600)
+            path.chmod(0o600)
+            path.write_text(token)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _links_to(link: Path, target: Path) -> bool:
+    return link.is_symlink() and link.readlink() == target
 
 
 def _environment(

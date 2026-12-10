@@ -2,6 +2,7 @@
 removes that folder when the hub asks."""
 
 import asyncio
+import fcntl
 import json
 import os
 import re
@@ -1668,6 +1669,28 @@ def test_agy_does_not_start_over_state_of_its_own_in_the_home(tmp_path, monkeypa
     assert result.ending is StepEnding.FAILED
     assert result.summary.startswith("agy could not start: ")
     assert own.read_text() == "{}"
+    assert not calls.exists()
+
+
+def test_agy_does_not_take_the_home_from_another_instances_running_agy(tmp_path, monkeypatch):
+    workbench = _workbench(tmp_path, None)
+    calls = stub_client(tmp_path, monkeypatch, "agy", streaming(AGY_STREAM))
+    gemini = tmp_path / "home" / ".gemini"
+    other = tmp_path / "other" / "agy"
+    for name in ("antigravity-cli", "config"):
+        (other / name).mkdir(parents=True)
+        gemini.mkdir(parents=True, exist_ok=True)
+        (gemini / name).symlink_to(other / name)
+
+    with (gemini / "kinby-agy.lock").open("w") as running:
+        fcntl.flock(running, fcntl.LOCK_SH)
+        result = asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    assert result.ending is StepEnding.FAILED
+    assert result.summary == (
+        "agy could not start: agy is running for another instance that shares this home"
+    )
+    assert (gemini / "antigravity-cli").readlink() == other / "antigravity-cli"
     assert not calls.exists()
 
 
