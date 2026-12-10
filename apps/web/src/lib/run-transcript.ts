@@ -36,16 +36,17 @@ export async function readTranscript(
 
 /**
  * An attempt's transcript as what its agent said and did, in order: a kinby turn's events, from
- * the turn's start or from the answer that resumed it, or a coding client's stream, Claude Code's
- * or Codex's. Anything else shows nothing.
+ * the turn's start or from the answer that resumed it, or a coding client's stream, Claude Code's,
+ * Codex's or agy's. Anything else shows nothing.
  */
 export function entries(events: Streamed[]): Entry[] {
   const read: Entry[] = []
   for (const event of events) {
     const last = read.at(-1)
     const said = isObject(event.payload) ? kinby(event.payload) : streamed(event)
-    // A kinby turn streams its text in pieces, so a piece joins the text before it.
-    if (isObject(event.payload) && said[0]?.kind === "say" && last?.kind === "say") {
+    // A kinby turn and agy stream their text in pieces, so a piece joins the text before it.
+    const inPieces = isObject(event.payload) || event.event === "step_update"
+    if (inPieces && said[0]?.kind === "say" && last?.kind === "say") {
       read[read.length - 1] = { kind: "say", text: last.text + said[0].text }
     } else {
       read.push(...said)
@@ -73,6 +74,7 @@ function streamed(event: Streamed): Entry[] {
   }
   if (event.type === "assistant") return claude(event)
   if (event.type === "item.completed" && isObject(event.item)) return codex(event.item)
+  if (event.event === "step_update" && isObject(event.step_update)) return agy(event.step_update)
   return []
 }
 
@@ -114,6 +116,21 @@ function codex(item: Streamed): Entry[] {
     default:
       return []
   }
+}
+
+/** An agy step's update: a piece of its answer, or a tool once it has finished. */
+function agy(update: Streamed): Entry[] {
+  if (update.step_type === "agent_response" && typeof update.text_delta === "string") {
+    return [{ kind: "say", text: update.text_delta }]
+  }
+  const tool = update.tool_info
+  if (update.step_type !== "tool" || update.state === "ACTIVE" || !isObject(tool)) return []
+  const parameters = isObject(tool.parameters) ? tool.parameters : {}
+  // agy reports no exit code for a command.
+  if (tool.name === "run_command") {
+    return [{ kind: "command", text: text(parameters.CommandLine), exit: null }]
+  }
+  return [{ kind: "tool", name: text(tool.name), text: mainArgument(parameters) ?? "" }]
 }
 
 function text(value: unknown): string {

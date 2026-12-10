@@ -87,6 +87,61 @@ describe("an attempt's transcript", () => {
     ])
   })
 
+  it("reads agy's stream as what it said, in pieces, and the tools and commands it finished", () => {
+    const update = (step_update: Record<string, unknown>) => ({
+      event: "step_update",
+      step_update: { conversation_id: "agy-1", ...step_update },
+    })
+    const events = [
+      { event: "init", conversation_id: "agy-1", init: { model: "gemini-4-neon-high" } },
+      update({ step_index: 0, state: "DONE", step_type: "user_input" }),
+      update({
+        step_index: 1,
+        state: "ACTIVE",
+        step_type: "agent_response",
+        text_delta: "Reading ",
+      }),
+      update({
+        step_index: 1,
+        state: "DONE",
+        step_type: "agent_response",
+        text_delta: "the ticket.",
+      }),
+      update({ step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "run_command" }),
+      update({
+        step_index: 2,
+        state: "DONE",
+        step_type: "tool",
+        tool_name: "run_command",
+        tool_info: {
+          name: "run_command",
+          parameters: { CommandLine: "gh issue view 12", Cwd: "/run" },
+          output: "Board",
+        },
+      }),
+      update({
+        step_index: 3,
+        state: "ERROR",
+        step_type: "tool",
+        tool_name: "view_file",
+        tool_info: {
+          name: "view_file",
+          parameters: { AbsolutePath: "/run/a.py" },
+          error: { type: "not_found", message: "No such file" },
+        },
+      }),
+      update({ step_index: 4, state: "DONE", step_type: "agent_response", text_delta: "Done." }),
+      { event: "result", result: { status: "SUCCESS", response: "Done." } },
+    ]
+
+    expect(entries(events)).toEqual([
+      { kind: "say", text: "Reading the ticket." },
+      { kind: "command", text: "gh issue view 12", exit: null },
+      { kind: "tool", name: "view_file", text: "/run/a.py" },
+      { kind: "say", text: "Done." },
+    ])
+  })
+
   it("says how large an event too large to read was", () => {
     expect(entries([{ type: "cut", bytes: 5_000_000 }])).toEqual([
       { kind: "cut", bytes: 5_000_000 },
