@@ -54,6 +54,7 @@ from kinby.core.errors import (
 )
 from kinby.core.held_results import HeldResults
 from kinby.core.prompt import render_client_message
+from kinby.core.redaction import SecretRegistry, container_secrets
 from kinby.core.run_worktrees import (
     RunWorktreeError,
     cut_run_worktree,
@@ -111,6 +112,8 @@ class WorkbenchSteps:
     the factory's folder holds it then.
     An agent step on the kinby engine calls its model through *model_factory*, and opens pages
     on *browser*, the hub's, when the workbench has one.
+    What the workbench hands the hub, and the transcripts it keeps, read redacted of *secrets*,
+    or else of the container's.
     """
 
     def __init__(
@@ -121,6 +124,7 @@ class WorkbenchSteps:
         *,
         model_factory: ModelFactory | None = None,
         browser: BrowserService | None = None,
+        secrets: SecretRegistry | None = None,
     ) -> None:
         self._directory = directory
         self._model_factory = model_factory
@@ -129,6 +133,7 @@ class WorkbenchSteps:
         self._factories = factories
         self._shipped = shipped
         self._held = HeldResults(directory / "step-results")
+        self._secrets = secrets if secrets is not None else container_secrets(self.state)
 
     @property
     def state(self) -> Path:
@@ -143,7 +148,27 @@ class WorkbenchSteps:
         return await self._held.answer(command, partial(self._bounded, command))
 
     async def _bounded(self, command: StepRunCommand) -> StepResult:
-        return bounded(await self._run(command))
+        result = await self._run(command)
+        origin = command.origin
+        transcript = self._transcript(origin.run_id, origin.step, command.attempt or 0)
+        await asyncio.to_thread(self._redact_file, transcript)
+        values = {
+            name: self._secrets.scrub(value) if isinstance(value, str) else value
+            for name, value in result.values.items()
+        }
+        return bounded(
+            result.model_copy(
+                update={"summary": self._secrets.scrub(result.summary), "values": values}
+            )
+        )
+
+    def _redact_file(self, path: Path) -> None:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return
+        if (redacted := self._secrets.scrub(text)) != text:
+            path.write_text(redacted, encoding="utf-8")
 
     async def remove_folder(self, command: RunFolderRemoveCommand) -> RunFolderRemoveResult:
         """Remove the run's folder, and a run worktree's branch, whichever exist. A directory
@@ -189,7 +214,7 @@ class WorkbenchSteps:
             text = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
         except OSError as exc:
             raise WorkspaceReadFailed(f'"{command.path}" cannot be read: {exc.strerror}') from exc
-        return WorkbenchFileReadResult(text=text[:OUTPUT_CAP])
+        return WorkbenchFileReadResult(text=self._secrets.scrub(text[:OUTPUT_CAP]))
 
     async def list_directory(
         self, command: WorkbenchDirectoryListCommand
@@ -223,7 +248,7 @@ class WorkbenchSteps:
             )
         except TimeoutError as exc:
             raise WorkspaceReadFailed(str(exc)) from exc
-        return WorkbenchCommandRunResult(output=output)
+        return WorkbenchCommandRunResult(output=self._secrets.scrub(output))
 
     def _inside(self, path: str) -> Path:
         try:
@@ -247,7 +272,7 @@ class WorkbenchSteps:
         path = self._transcript(command.run_id, command.step, command.attempt)
         try:
             text = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
-            lines = text.splitlines()
+            lines = self._secrets.scrub(text).splitlines()
         except FileNotFoundError:
             lines = []
         page: list[dict[str, JsonValue] | None] = []
@@ -338,6 +363,7 @@ class WorkbenchSteps:
                     self._attempt_transcript(command),
                     self._model_factory or init_chat_model,
                     self._browser,
+                    self._secrets,
                 )
             case CodeStepRun() as step:
                 result = await self._call(step, command, folder)

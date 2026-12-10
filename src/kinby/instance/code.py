@@ -16,7 +16,8 @@ from kinby.instance.layout import (
     CODE_VENV_DIR,
 )
 
-_SECRET_NAME = re.compile("KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
+#: Names a variable, or a key of a credential file, that holds a secret.
+SECRET_NAME = re.compile("KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
 
 
 class _KinbyTable(TypedDict, total=False):
@@ -75,7 +76,7 @@ def script_environment(instance_path: Path) -> dict[str, str]:
     return {
         name: value
         for name, value in os.environ.items()
-        if name in declared or _SECRET_NAME.search(name) is None
+        if name in declared or SECRET_NAME.search(name) is None
     }
 
 

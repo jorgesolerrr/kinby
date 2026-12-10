@@ -318,16 +318,17 @@ def test_a_local_server_sees_its_declared_variables_and_no_other_env_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     instance = instance_at(tmp_path)
-    (tmp_path / ".env").write_text("ECHO_KEY=declared\nOTHER_SECRET=kept\n", encoding="utf-8")
+    # Values too short for the redaction registry, so the result shows them.
+    (tmp_path / ".env").write_text("ECHO_KEY=declare\nOTHER_SECRET=kept\n", encoding="utf-8")
     # The container's environment holds every key of the instance's .env.
-    monkeypatch.setenv("ECHO_KEY", "declared")
+    monkeypatch.setenv("ECHO_KEY", "declare")
     monkeypatch.setenv("OTHER_SECRET", "kept")
     pick(instance, echo=echo("environment", env={"ECHO_KEY": "${ECHO_KEY}"}))
 
     payloads = asyncio.run(turn(instance, [("echo__environment", {})], PermissionMode.FULL_ACCESS))
 
     seen = json.loads(result(payloads).output)
-    assert seen["ECHO_KEY"] == "declared"
+    assert seen["ECHO_KEY"] == "declare"
     assert "OTHER_SECRET" not in seen
 
 

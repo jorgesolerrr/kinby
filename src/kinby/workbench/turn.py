@@ -41,6 +41,7 @@ from kinby.core.errors import CoreError
 from kinby.core.events import EventLog
 from kinby.core.pricing import price_map, token_cost
 from kinby.core.prompt import render_step_message
+from kinby.core.redaction import SecretRegistry
 from kinby.core.session_recalls import SessionAttempt
 from kinby.core.steps import last_message, step_failed
 from kinby.core.turn_runner import LangGraphRunner, ModelFactory
@@ -86,9 +87,11 @@ async def run_turn(
     transcript: Path,
     model_factory: ModelFactory,
     browser: BrowserService | None,
+    secrets: SecretRegistry,
 ) -> StepResult:
     """Run the step's turn in *folder* with *model*, its events kept in *state* and appended to
-    *transcript*, with the browser tools on *browser* when there is one. The turn is on a thread
+    *transcript*, with the browser tools on *browser* when there is one. Its tools' outputs read
+    redacted of *secrets*. The turn is on a thread
     of its own, which no instance holds. An *answered* ask resumes the turn that parked on it,
     from its checkpoint.
 
@@ -107,6 +110,7 @@ async def run_turn(
         gate_policy=SHIPPED_POLICY,
         browser=browser,
         workbench_skills=tuple(skills),
+        secrets=secrets,
         owner_memory=(
             SessionAttempt(command.origin.run_id, command.origin.step, command.attempt)
             if reads_owner_memory()

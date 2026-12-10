@@ -118,6 +118,7 @@ from kinby.core.prompt import (
     render_wake,
     with_searchable_groups,
 )
+from kinby.core.redaction import SecretRegistry, container_secrets
 from kinby.core.saved_outputs import cut_to_cap, turn_outputs
 from kinby.core.sent_history import (
     context_size,
@@ -563,6 +564,7 @@ class LangGraphRunner:
         memory_delivery: MemoryDelivery = MemoryDelivery.NONE,
         workbench_skills: tuple[Skill, ...] | None = None,
         owner_memory: SessionAttempt | None = None,
+        secrets: SecretRegistry | None = None,
     ) -> None:
         """Count each version of the profile and the standing facts with *tokenizer*. Without one,
         they go uncounted.
@@ -574,6 +576,9 @@ class LangGraphRunner:
         skill tool and view_write are its only core tools. The views it writes are handed to the
         run's owner, so it reads, patches and deletes none. With *owner_memory* too, it searches
         and opens, read-only, the memory of its run's line owner at that step attempt.
+
+        Each tool's output and error reads redacted of *secrets*, or else of the container's,
+        before the model, the transcript or a saved output gets it.
         """
         self._instance = instance
         self._workbench_skills = workbench_skills
@@ -589,6 +594,9 @@ class LangGraphRunner:
         self._tokenizer = tokenizer
         self._browser = browser if browser is not None else HubBrowser()
         self._memory_delivery = memory_delivery
+        self._secrets = (
+            secrets if secrets is not None else container_secrets(instance.manifest.state_dir)
+        )
         #: The versions of the profile and the standing facts turns were prepared with and no
         #: count holds yet, by their text.
         self._uncounted_profiles: dict[ProfileVersion, str] = {}
@@ -1358,7 +1366,7 @@ class LangGraphRunner:
                 ToolResult(
                     call_id=call.call_id,
                     name=call.name,
-                    output=str(failure),
+                    output=self._secrets.scrub(str(failure)),
                     error=True,
                     duration_ms=_elapsed_ms(started_at),
                 )
@@ -1368,7 +1376,7 @@ class LangGraphRunner:
             ToolResult(
                 call_id=call.call_id,
                 name=call.name,
-                output=str(output),
+                output=self._secrets.scrub(str(output)),
                 error=False,
                 duration_ms=_elapsed_ms(started_at),
             )
@@ -2033,14 +2041,14 @@ class LangGraphRunner:
             return ToolResult(
                 call_id=call.call_id,
                 name=call.name,
-                output=exception_message(exc),
+                output=self._secrets.scrub(exception_message(exc)),
                 error=True,
                 duration_ms=_elapsed_ms(started_at),
             )
         return ToolResult(
             call_id=call.call_id,
             name=call.name,
-            output=output,
+            output=self._secrets.scrub(output),
             error=False,
             duration_ms=_elapsed_ms(started_at),
         )
