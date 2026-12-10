@@ -1171,6 +1171,22 @@ def test_needs_human_pushes_a_branch_ahead_of_its_base_and_leaves_its_run_worktr
     asyncio.run(scenario())
 
 
+def commit_link(directory: Path, name: str, target: str) -> None:
+    """Commit a link at *name* that points at *target*."""
+    (directory / name).parent.mkdir(parents=True, exist_ok=True)
+    (directory / name).symlink_to(target)
+    git(directory, "add", name)
+    git(directory, "commit", "-m", f"Link {name}")
+
+
+#: Links a branch may commit into or onto a protected path, by name and target.
+PROTECTED_LINKS = pytest.mark.parametrize(
+    ("link", "target"),
+    [("servers.json", ".mcp.json"), ("ci", ".github/workflows"), ("docs/agents", "../.claude")],
+    ids=["onto-mcp-json", "into-workflows", "nested-into-claude"],
+)
+
+
 def test_needs_human_pushes_nothing_of_a_branch_that_changes_a_protected_path(
     tmp_path, monkeypatch
 ):
@@ -1193,6 +1209,31 @@ def test_needs_human_pushes_nothing_of_a_branch_that_changes_a_protected_path(
             f"`{BRANCH['branch']}` is not pushed: its commits change protected paths, which a "
             "human inspects first: .githooks/pre-push."
         ) in stopped
+        assert not git(workspace, "ls-remote", "origin", BRANCH["branch"])
+
+    asyncio.run(scenario())
+
+
+@PROTECTED_LINKS
+def test_needs_human_pushes_nothing_of_a_branch_that_commits_a_link_to_a_protected_path(
+    tmp_path, monkeypatch, link, target
+):
+    bench = coder_at(tmp_path)
+    workspace = bench.workspace
+    github = FakeGitHub(tmp_path / "github", monkeypatch)
+    answer_prepare(github, 7, "Add dark mode")
+    answer_blocked_behind(github)
+    dispatcher = bench.steps
+    worktree = run_worktree(bench)
+
+    async def scenario() -> None:
+        await prepared(dispatcher, 7)
+        commit_link(worktree, link, target)
+        result = await reported(dispatcher, origin("implement"), stopped_for(link))
+
+        assert result.ending is StepEnding.CLEAN, result.summary
+        [stopped] = stop_comments(github)
+        assert f"which a human inspects first: {link}." in stopped
         assert not git(workspace, "ls-remote", "origin", BRANCH["branch"])
 
     asyncio.run(scenario())
@@ -1668,6 +1709,35 @@ def test_the_implement_hook_stops_a_branch_that_changes_a_protected_path_for_a_h
 
         assert result.ending is StepEnding.NEEDS_HUMAN, result.summary
         assert result.summary.endswith(stopped_for(*protected))
+
+    asyncio.run(scenario())
+
+
+@PROTECTED_LINKS
+def test_the_implement_hook_stops_a_branch_that_commits_a_link_to_a_protected_path(
+    tmp_path, link, target
+):
+    bench = coder_at(tmp_path)
+    worktree = cut(bench)
+    commit_link(worktree, link, target)
+    # The check reads the branch's commits, not what the checkout holds.
+    (worktree / link).unlink()
+    dispatcher = bench.steps
+
+    async def scenario() -> None:
+        result = await run_in(
+            dispatcher,
+            StepRunCommand(
+                step=CommandStepRun(run=["true"]),
+                hook="check_implementation",
+                origin=origin("implement"),
+                work_item={"issue": 7},
+                results=BRANCH,
+            ),
+        )
+
+        assert result.ending is StepEnding.NEEDS_HUMAN, result.summary
+        assert result.summary.endswith(stopped_for(link))
 
     asyncio.run(scenario())
 

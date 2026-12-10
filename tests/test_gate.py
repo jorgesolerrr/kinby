@@ -1038,6 +1038,20 @@ def test_auto_asks_before_a_write_through_a_link_to_or_from_a_protected_path(
     )
 
 
+def test_auto_asks_before_a_write_by_absolute_path_through_a_linked_workspace(
+    tmp_path: Path,
+) -> None:
+    real = tmp_path / "real"
+    (real / "notes").mkdir(parents=True)
+    (real / ".claude").symlink_to(real / "notes")
+    workspace = tmp_path / "workspace"
+    workspace.symlink_to(real)
+
+    assert _gated(
+        workspace, PermissionMode.AUTO, str(workspace / ".claude" / "settings.json"), write
+    ) == ("ask", "mode.auto.protected_path")
+
+
 def _writes(path: str) -> ScriptedModel:
     return ScriptedModel(
         [

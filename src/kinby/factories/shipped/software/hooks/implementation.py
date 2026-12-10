@@ -11,7 +11,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from kinby.core.protected_paths import is_protected
+from kinby.core.protected_paths import changed_protected_paths
 from kinby.plugins.hooks import HookResult, NeedsHuman, StepEnd, hook
 
 #: Where the coding client writes its reply to each review thread a fix round answers.
@@ -185,18 +185,8 @@ def _ahead(workspace: Path, branch: str, past: list[str]) -> list[str]:
 
 def _check_unprotected(workspace: Path, branch: str, past: list[str]) -> None:
     """Stop the run for a human when the commits of *branch* past *past* change a protected
-    path.
-
-    A rename counts by both its names, and a merge by what it changes beyond its parents. The
-    factory's github tools look the same way.
-    """
-    changed = _git(
-        workspace, "log", "-z", "--format=", "--name-only", "--no-renames", "--cc", branch, *past
-    )
-    protected = sorted(
-        {name for name in changed.split("\0") if name and is_protected(name, workspace)}
-    )
-    if protected:
+    path."""
+    if protected := changed_protected_paths(workspace, branch, past):
         raise ProtectedPathChanged(
             f"Branch {branch} changes protected paths, which a human inspects before anything is "
             f"pushed: {', '.join(protected)}."
