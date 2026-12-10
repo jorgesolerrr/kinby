@@ -862,7 +862,7 @@ A **routine**'s own deterministic code, a **tool** never offered to the model, t
 
 ### Coding client
 
-A command-line agent that implements or reviews repository changes under a separate model subscription: the **engine** of an **agent step**. An **instance** whose image has one installed and signed in can hand it a task from a **turn**, which waits for the **coding run** in the instance's **workspace**.
+A command-line agent that implements or reviews repository changes under a separate model subscription: the **engine** of an **agent step**. kinby runs three, each counted under its own **usage source**: Claude Code (`claude`, `claude-subscription`), Codex (`codex`, `chatgpt-subscription`) and the Antigravity CLI (`agy`, `antigravity-subscription`). An **instance** whose image has one installed and signed in can hand it a task from a **turn**, which waits for the **coding run** in the instance's **workspace**.
 _Avoid_: model, subagent
 
 ### Coding run
@@ -895,7 +895,7 @@ _Avoid_: behavior (that is an **instance**'s), agent (alone, as a term)
 
 ### Engine
 
-What runs an **agent step**: a kinby **turn** or a **coding client**. A kinby turn goes through the **gate**. A coding client keeps a session a later step can resume.
+What runs an **agent step**: a kinby **turn** (`kinby`) or a **coding client** (`claude`, `codex` or `agy`). A kinby turn goes through the **gate**. A coding client keeps a session a later step can resume.
 _Avoid_: runner (that is the **turn runner**), client (for a kinby turn)
 
 ### Fallback

@@ -18,8 +18,7 @@ from kinby.contracts import (
     CallVia,
     CodingSessionId,
     CompletionOutcome,
-    DelegatedRun,
-    DelegatedRunOutcome,
+    Engine,
     ErrorEnvelope,
     Event,
     EventType,
@@ -29,7 +28,6 @@ from kinby.contracts import (
     ModelCompleted,
     Payload,
     PermissionMode,
-    RunDelegated,
     RunStop,
     RunStopped,
     Scope,
@@ -40,7 +38,6 @@ from kinby.contracts import (
     ToolResult,
     TurnCompleted,
     TurnStarted,
-    UsageSource,
     Warning,
 )
 from kinby.core.dispatcher import Dispatcher, TurnConfig, build_dispatcher
@@ -1698,7 +1695,9 @@ def _attempt(
     outcome: str | None = None,
     values: dict[str, bool | int | str] | None = None,
     session: str | None = None,
+    engine: Engine = Engine.CLAUDE,
 ) -> StepAttempt:
+    """An attempt that ran on *engine* when it ran in a *session*."""
     return StepAttempt(
         step=step,
         attempt=attempt,
@@ -1707,6 +1706,7 @@ def _attempt(
         values=values or {},
         summary=summary,
         session=None if session is None else CodingSessionId(session),
+        engine=None if session is None else engine,
         started_at=_STARTED,
         ended_at=_STARTED,
     )
@@ -2331,26 +2331,20 @@ def test_a_missing_session_file_still_writes_an_episode(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_a_codex_only_run_is_recapped_from_its_record(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", [Engine.CODEX, Engine.AGY])
+def test_a_run_with_no_claude_session_is_recapped_from_its_record(
+    tmp_path: Path, engine: Engine
+) -> None:
     async def scenario() -> None:
         _implementing_session(tmp_path)
         event_log = EventLog(tmp_path / ".state")
-        codex = DelegatedRun(
-            usage_source=UsageSource.CHATGPT_SUBSCRIPTION,
-            client="codex",
-            models=[],
-            input_tokens=10,
-            output_tokens=2,
-            duration_ms=1,
-            client_turns=1,
-            outcome=DelegatedRunOutcome.COMPLETED,
-            session=CodingSessionId(_SESSION),
-        )
-        await event_log.append(_RUN_ID, uuid4(), RunDelegated(run=codex))
         model = ScriptedRecapModel(_RUN_DRAFT, input_tokens=3, output_tokens=1)
         recap, dispatcher = _run_recap(tmp_path, event_log, "every-turn", model)
+        stop = _stop(
+            1, [_attempt("implement", 1, "Implemented it.", session=_SESSION, engine=engine)]
+        )
 
-        await _tell(dispatcher, _SESSION_RUN)
+        await _tell(dispatcher, stop)
         await asyncio.wait_for(recap.drain(), timeout=1)
 
         prompt = _run_prompt(model)

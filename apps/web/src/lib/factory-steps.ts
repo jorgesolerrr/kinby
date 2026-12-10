@@ -2,7 +2,7 @@
 export type SendBack = { back: string; max: number }
 export type Retry = { retry: number }
 /** What runs an agent step. */
-export const ENGINES = ["kinby", "claude", "codex"]
+export const ENGINES = ["kinby", "claude", "codex", "agy"]
 /** A step of a `factory.yaml` as the file declares it. The hub checked it. A part the file
  * declares as null is absent. */
 export type FactoryStep = {

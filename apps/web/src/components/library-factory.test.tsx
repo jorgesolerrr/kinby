@@ -530,6 +530,33 @@ describe("LibraryPage, a step's editor", () => {
     })
   })
 
+  it("switches an agent step to agy running a Gemini model", async () => {
+    const { caller, user, editor } = await openStep("implement", {
+      "factory.step.save": ({ name }) => factoryRead(name, software, commit, "h-3"),
+    })
+
+    await user.click(editor.getByRole("combobox", { name: "Engine" }))
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "kinby",
+      "claude",
+      "codex",
+      "agy",
+    ])
+    await user.click(screen.getByRole("option", { name: "agy" }))
+    const model = editor.getByRole("textbox", { name: "Model" })
+    await user.clear(model)
+    await user.type(model, "gemini-4-neon-high")
+    await user.click(editor.getByRole("button", { name: "Save" }))
+
+    await waitFor(() =>
+      expect(caller.calls.find((call) => call.method === "factory.step.save")?.params).toEqual(
+        expect.objectContaining({
+          step: expect.objectContaining({ engine: "agy", model: "gemini-4-neon-high" }),
+        }),
+      ),
+    )
+  })
+
   it("shows the check's problems when the hub refuses a save, and keeps the edit", async () => {
     const { user, editor } = await openStep("checks", {
       "factory.step.save": () => {
@@ -803,6 +830,20 @@ describe("LibraryPage, adding a step", () => {
         step: { id: "docs", kind: "agent", engine: "claude", prompt: "prompts/docs.md" },
         prompt: "Update.",
       }),
+    )
+  })
+
+  it("adds an agent step on agy", async () => {
+    const { caller, user, form } = await openAdd("implement")
+
+    await user.type(form.getByRole("textbox", { name: "Id" }), "neon")
+    await user.click(form.getByRole("combobox", { name: "Engine" }))
+    await user.click(await screen.findByRole("option", { name: "agy" }))
+    await user.type(form.getByRole("textbox", { name: "Prompt · prompts/neon.md" }), "Review.")
+    await user.click(form.getByRole("button", { name: "Add" }))
+
+    await waitFor(() =>
+      expect(added(caller)).toMatchObject({ step: { id: "neon", engine: "agy" } }),
     )
   })
 

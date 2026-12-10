@@ -51,7 +51,7 @@ export type StepEnding = "clean" | "failed" | "timed-out" | "interrupted" | "nee
 /**
  * What runs an agent step: a kinby turn, or a coding client, which keeps a session.
  */
-export type Engine = "kinby" | "claude" | "codex";
+export type Engine = "kinby" | "claude" | "codex" | "agy";
 export type CodingModel = string;
 export type DelegatedRunOutcome = "completed" | "failed" | "limited";
 export type UsageSource = "api" | "claude-subscription" | "chatgpt-subscription" | "antigravity-subscription";

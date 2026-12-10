@@ -2,6 +2,7 @@
 removes that folder when the hub asks."""
 
 import asyncio
+import fcntl
 import json
 import os
 import re
@@ -1669,6 +1670,72 @@ def test_agy_does_not_start_over_state_of_its_own_in_the_home(tmp_path, monkeypa
     assert result.summary.startswith("agy could not start: ")
     assert own.read_text() == "{}"
     assert not calls.exists()
+
+
+def test_agy_does_not_take_the_home_from_another_instances_running_agy(tmp_path, monkeypatch):
+    workbench = _workbench(tmp_path, None)
+    calls = stub_client(tmp_path, monkeypatch, "agy", streaming(AGY_STREAM))
+    gemini = tmp_path / "home" / ".gemini"
+    other = tmp_path / "other" / "agy"
+    for name in ("antigravity-cli", "config"):
+        (other / name).mkdir(parents=True)
+        gemini.mkdir(parents=True, exist_ok=True)
+        (gemini / name).symlink_to(other / name)
+
+    with (gemini / "kinby-agy.lock").open("w") as running:
+        fcntl.flock(running, fcntl.LOCK_SH)
+        result = asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    assert result.ending is StepEnding.FAILED
+    assert result.summary == (
+        "agy could not start: agy is running for another instance that shares this home"
+    )
+    assert (gemini / "antigravity-cli").readlink() == other / "antigravity-cli"
+    assert not calls.exists()
+
+
+def test_agy_holds_the_home_lock_while_running_and_releases_it_on_exit(tmp_path, monkeypatch):
+    workbench = _workbench(tmp_path, None)
+    probe = tmp_path / "lock-state"
+    check_lock = (
+        "import fcntl\n"
+        "with (Path.home() / '.gemini' / 'kinby-agy.lock').open('r+') as lock:\n"
+        "    try:\n"
+        "        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "    except BlockingIOError:\n"
+        "        state = 'held'\n"
+        "    else:\n"
+        "        state = 'free'\n"
+        f"Path({str(probe)!r}).write_text(state)\n"
+    )
+    stub_client(tmp_path, monkeypatch, "agy", check_lock + streaming(AGY_STREAM))
+
+    result = asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    assert result.ending is StepEnding.CLEAN
+    assert probe.read_text() == "held"
+    with (tmp_path / "home" / ".gemini" / "kinby-agy.lock").open("r+") as after:
+        fcntl.flock(after, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_agy_takes_over_home_links_left_behind_by_an_idle_instance(tmp_path, monkeypatch):
+    workbench = _workbench(tmp_path, None)
+    calls = stub_client(tmp_path, monkeypatch, "agy", streaming(AGY_STREAM))
+    gemini = tmp_path / "home" / ".gemini"
+    other = tmp_path / "other" / "agy"
+    gemini.mkdir(parents=True, exist_ok=True)
+    for name in ("antigravity-cli", "config"):
+        (other / name).mkdir(parents=True)
+        (gemini / name).symlink_to(other / name)
+    (gemini / "kinby-agy.lock").touch()
+
+    result = asyncio.run(workbench.run(_command(uuid4(), AGY_IMPLEMENT, PLAIN)))
+
+    state = tmp_path / "workbench" / ".state" / "agy"
+    assert result.ending is StepEnding.CLEAN
+    assert (gemini / "antigravity-cli").readlink() == state / "antigravity-cli"
+    assert (gemini / "config").readlink() == state / "config"
+    assert len(recorded_calls(calls)) == 1
 
 
 def _agy_failed(error: str) -> dict[str, object]:
