@@ -13,7 +13,7 @@ The instance image is the Dockerfile's first stage and its default target. The h
 - Pass provider credentials and other secrets as environment variables at runtime. Do not add them to the image or `kinby.toml`. The Anthropic SDK can use `ANTHROPIC_API_KEY` or an `ant auth login` profile mounted read-only at `/anthropic-profile`.
 - The image entrypoint is `kinby-entrypoint`, a shell script that prepares the mounted instance and then runs `kinby` with the container command. The default command is `repl`.
 - Runtime data written under the instance's `.state/` directory persists with the mounted instance, including the shadow repository at `.state/snapshots.git` that holds the workspace snapshots.
-- The image ships git and uv only. Workspace snapshots run git as a subprocess. Without git, kinby boots with snapshots off and one warning. uv installs a package on top of the image. A package that needs other programs adds them with its own image recipe, as the software factory does for gh, Claude Code, and Codex.
+- The image ships git and uv only. Workspace snapshots run git as a subprocess. Without git, kinby boots with snapshots off and one warning. uv installs a package on top of the image. A package that needs other programs adds them with its own image recipe, as the software factory does for gh, Claude Code, Codex, and agy.
 
 Build the image and inspect the minimal example:
 
