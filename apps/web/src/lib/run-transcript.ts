@@ -41,16 +41,21 @@ export async function readTranscript(
  */
 export function entries(events: Streamed[]): Entry[] {
   const read: Entry[] = []
+  // The agy step the last entry came from.
+  let lastStep: unknown
   for (const event of events) {
     const last = read.at(-1)
     const said = isObject(event.payload) ? kinby(event.payload) : streamed(event)
-    // A kinby turn and agy stream their text in pieces, so a piece joins the text before it.
-    const inPieces = isObject(event.payload) || event.event === "step_update"
-    if (inPieces && said[0]?.kind === "say" && last?.kind === "say") {
+    const step = isObject(event.step_update) ? event.step_update.step_index : undefined
+    // A kinby turn streams its text in pieces, and agy each step's answer, so a piece joins the
+    // text before it.
+    const piece = isObject(event.payload) || (step !== undefined && step === lastStep)
+    if (piece && said[0]?.kind === "say" && last?.kind === "say") {
       read[read.length - 1] = { kind: "say", text: last.text + said[0].text }
     } else {
       read.push(...said)
     }
+    if (said.length > 0) lastStep = step
   }
   return read
 }

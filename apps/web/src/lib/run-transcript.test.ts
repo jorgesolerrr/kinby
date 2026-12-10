@@ -142,6 +142,27 @@ describe("an attempt's transcript", () => {
     ])
   })
 
+  it("keeps apart the answers of two agy steps with nothing shown between them", () => {
+    const update = (step_index: number, step_type: string, text_delta?: string) => ({
+      event: "step_update",
+      step_update: { conversation_id: "agy-1", step_index, state: "DONE", step_type, text_delta },
+    })
+    const events = [
+      update(1, "agent_response", "Delegating."),
+      update(2, "subagent"),
+      update(3, "agent_response", "Reading "),
+      update(3, "agent_response", "the ticket."),
+      update(4, "checkpoint"),
+      update(5, "agent_response", "Done."),
+    ]
+
+    expect(entries(events)).toEqual([
+      { kind: "say", text: "Delegating." },
+      { kind: "say", text: "Reading the ticket." },
+      { kind: "say", text: "Done." },
+    ])
+  })
+
   it("says how large an event too large to read was", () => {
     expect(entries([{ type: "cut", bytes: 5_000_000 }])).toEqual([
       { kind: "cut", bytes: 5_000_000 },
