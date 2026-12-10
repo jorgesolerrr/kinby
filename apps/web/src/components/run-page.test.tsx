@@ -1,4 +1,4 @@
-import type { FactoryRun, FactoryRunDetail, FactoryRunTranscript } from "@kinby/contract"
+import type { FactoryRun, FactoryRunDetail, FactoryRunTranscript, JsonValue } from "@kinby/contract"
 import { type Answers, fakeClock, stubSubscriber } from "@kinby/contract/testing"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -86,6 +86,38 @@ describe("a run's page", () => {
     expect(
       within(ran as HTMLElement).getByText(/^Attempt 1 · on codex gpt-6\.2-astra · claude-1 · /),
     ).toBeDefined()
+  })
+
+  it("shows what an attempt on agy said and the tools and commands it ran", async () => {
+    const update = (step_index: number, step_update: Record<string, JsonValue>) => ({
+      event: "step_update",
+      step_update: { conversation_id: "agy-1", step_index, state: "DONE", ...step_update },
+    })
+    const events = [
+      update(1, { state: "ACTIVE", step_type: "agent_response", text_delta: "Reading " }),
+      update(1, { step_type: "agent_response", text_delta: "the ticket." }),
+      update(2, {
+        step_type: "tool",
+        tool_info: { name: "run_command", parameters: { CommandLine: "gh issue view 1305" } },
+      }),
+      update(3, {
+        step_type: "tool",
+        tool_info: { name: "view_file", parameters: { AbsolutePath: "/run/board.tsx" } },
+      }),
+    ]
+    openRun("r-stopped", {
+      "factory.run.transcript": ({ attempt }) => ({
+        events: attempt === 1 ? events : [],
+        cursor: null,
+      }),
+    })
+
+    const implement = within(await screen.findByRole("region", { name: "implement" }))
+    const ran = within(implement.getAllByRole("article")[0] as HTMLElement)
+    expect(await ran.findByText("Reading the ticket.")).toBeDefined()
+    expect(ran.getByText(/\$ gh issue view 1305/)).toBeDefined()
+    expect(ran.getByText("view_file")).toBeDefined()
+    expect(ran.getByText("/run/board.tsx")).toBeDefined()
   })
 
   it("names the models a coding client reported for an attempt that ran on its default", async () => {
