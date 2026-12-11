@@ -29,7 +29,7 @@ from kinby.contracts import (
     ToolCall,
 )
 from kinby.plugins.errors import exception_message
-from kinby.plugins.hooks import Hook, HookResult, StepEnd
+from kinby.plugins.hooks import Hook, HookResult, NeedsHuman, StepEnd
 from kinby.plugins.tools import Tool
 
 #: Names one subprocess launch of a step in the environment of every process it starts.
@@ -268,7 +268,8 @@ async def recorded(
 
     A check that records nothing leaves the result as the step ended. The values it records join
     the step's, and an outcome it names replaces the step's. One that fails fails a step that
-    ended clean and keeps any other ending.
+    ended clean and keeps any other ending. One that needs a human stops the run for them,
+    however the step ended.
     """
     end = StepEnd(
         workspace=folder,
@@ -278,6 +279,10 @@ async def recorded(
     )
     try:
         record = await found.record(end)
+    except NeedsHuman as exc:
+        reason = f'Check "{found.name}" stopped the run: {exception_message(exc)}'
+        stopped = step_failed(reason, result)
+        return stopped.model_copy(update={"ending": StepEnding.NEEDS_HUMAN, "resets_at": None})
     except Exception as exc:
         # Checks are user code. Whatever goes wrong fails the step, and says why.
         return step_failed(f'Check "{found.name}" failed: {exception_message(exc)}', result)

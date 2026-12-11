@@ -46,6 +46,11 @@ class HookResult:
     summary: str = ""
 
 
+class NeedsHuman(Exception):
+    """What a hook raises to stop the run for a human, who reads why. The run never tries the
+    step again or sends its work back."""
+
+
 @dataclass(frozen=True)
 class Hook:
     """A declared hook. A step names it by its function's name."""

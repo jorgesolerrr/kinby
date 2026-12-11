@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kinby.contracts import GateRule, PermissionMode, ToolCall
+from kinby.core.protected_paths import is_protected
 from kinby.core.shell_reads import is_shell_read
 from kinby.instance.permissions import GateAction, GatePolicy
 from kinby.plugins.tools import Tool
@@ -152,6 +153,8 @@ def evaluate(
         and writes
         and _paths_are_inside_workspace(tool, call, workspace)
     ):
+        if _names_a_protected_path(tool, call, workspace):
+            return GateDecision(GateAction.ASK, GateRule("mode.auto.protected_path"))
         return GateDecision(GateAction.ALLOW, GateRule("mode.auto.workspace"))
     return GateDecision(
         _PRESETS[mode][writes],
@@ -202,3 +205,10 @@ def _paths_are_inside_workspace(tool: Tool, call: ToolCall, workspace: Path) -> 
         if not isinstance(path, str) or not Path(path).is_relative_to(root):
             return False
     return True
+
+
+def _names_a_protected_path(tool: Tool, call: ToolCall, workspace: Path) -> bool:
+    return any(
+        isinstance(path := call.arguments.get(parameter), str) and is_protected(path, workspace)
+        for parameter in tool.paths
+    )

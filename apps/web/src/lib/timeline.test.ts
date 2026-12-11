@@ -701,6 +701,11 @@ describe("a gate rule in words", () => {
   it.each([
     ["mode.ask.write", "bash", "bash writes, and writes ask in Ask mode"],
     ["mode.auto.write", "write_file", "In Auto mode, writes outside the workspace ask"],
+    [
+      "mode.auto.protected_path",
+      "write",
+      "In Auto mode, writes to git hooks, CI workflows and agent config ask",
+    ],
     ["tools.deploy", "deploy", "deploy has its own rule in Permissions: Ask"],
     ["bash.ask[2]", "bash", "The command matches an ask pattern in Permissions"],
     ["hub.write", "instance.create", "instance.create changes the hub, so it always asks"],

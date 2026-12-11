@@ -451,6 +451,8 @@ export function ruleInWords(rule: string, name: string): string | undefined {
       return `${name} writes, and writes ask in Ask mode`
     case "mode.auto.write":
       return "In Auto mode, writes outside the workspace ask"
+    case "mode.auto.protected_path":
+      return "In Auto mode, writes to git hooks, CI workflows and agent config ask"
     case "hub.write":
       return `${name} changes the hub, so it always asks`
     case "authored.write":

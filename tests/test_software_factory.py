@@ -749,6 +749,36 @@ def test_opening_the_pull_request_is_never_retried_and_needs_human_reports_on_th
     asyncio.run(scenario())
 
 
+def test_a_branch_that_changes_a_protected_path_stops_the_run_at_once_as_needs_human(tmp_path):
+    control = FakeControl()
+    protected = StepResult(
+        ending=StepEnding.NEEDS_HUMAN,
+        summary='Added CI.\nCheck "check_implementation" stopped the run: '
+        + stopped_for(".github/workflows/ci.yml"),
+    )
+    control.step_results = [VETTED, SET_UP, protected]
+    runtime = FakeRuntime()
+    hub = fresh_hub(tmp_path / "hub", control, runtime)
+
+    async def scenario() -> None:
+        line = await software_line(hub, runtime)
+        run = await handed_in(hub, line, 7)
+        stopped = await settled(hub, run.run_id)
+        async with asyncio.timeout(5):
+            while len(control.steps) < 4:
+                await asyncio.sleep(0.01)
+
+        assert (stopped.run.status, stopped.run.step) == (
+            FactoryRunStatus.NEEDS_HUMAN,
+            "implement",
+        )
+        assert [attempt.step for attempt in stopped.attempts] == ["ticket", "setup", "implement"]
+        _, report = control.steps[-1]
+        assert report.step == CodeStepRun(call="report_needs_human", summary=protected.summary)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     ("event", "body", "status"),
     [
@@ -1137,6 +1167,74 @@ def test_needs_human_pushes_a_branch_ahead_of_its_base_and_leaves_its_run_worktr
         assert git(worktree, "log", "-1", "--format=%s") == "Write theme.py"
         assert git(worktree, "status", "--porcelain") == "M theme.py\n?? notes.md"
         assert (worktree / "theme.py").read_text() == "DARK = False\n"
+
+    asyncio.run(scenario())
+
+
+def commit_link(directory: Path, name: str, target: str) -> None:
+    """Commit a link at *name* that points at *target*."""
+    (directory / name).parent.mkdir(parents=True, exist_ok=True)
+    (directory / name).symlink_to(target)
+    git(directory, "add", name)
+    git(directory, "commit", "-m", f"Link {name}")
+
+
+#: Links a branch may commit into or onto a protected path, by name and target.
+PROTECTED_LINKS = pytest.mark.parametrize(
+    ("link", "target"),
+    [("servers.json", ".mcp.json"), ("ci", ".github/workflows"), ("docs/agents", "../.claude")],
+    ids=["onto-mcp-json", "into-workflows", "nested-into-claude"],
+)
+
+
+def test_needs_human_pushes_nothing_of_a_branch_that_changes_a_protected_path(
+    tmp_path, monkeypatch
+):
+    bench = coder_at(tmp_path)
+    workspace = bench.workspace
+    github = FakeGitHub(tmp_path / "github", monkeypatch)
+    answer_prepare(github, 7, "Add dark mode")
+    answer_blocked_behind(github)
+    dispatcher = bench.steps
+    worktree = run_worktree(bench)
+
+    async def scenario() -> None:
+        await prepared(dispatcher, 7)
+        commit_paths(worktree, "theme.py", ".githooks/pre-push")
+        result = await reported(dispatcher, origin("implement"), stopped_for(".githooks/pre-push"))
+
+        assert result.ending is StepEnding.CLEAN, result.summary
+        [stopped] = stop_comments(github)
+        assert (
+            f"`{BRANCH['branch']}` is not pushed: its commits change protected paths, which a "
+            "human inspects first: .githooks/pre-push."
+        ) in stopped
+        assert not git(workspace, "ls-remote", "origin", BRANCH["branch"])
+
+    asyncio.run(scenario())
+
+
+@PROTECTED_LINKS
+def test_needs_human_pushes_nothing_of_a_branch_that_commits_a_link_to_a_protected_path(
+    tmp_path, monkeypatch, link, target
+):
+    bench = coder_at(tmp_path)
+    workspace = bench.workspace
+    github = FakeGitHub(tmp_path / "github", monkeypatch)
+    answer_prepare(github, 7, "Add dark mode")
+    answer_blocked_behind(github)
+    dispatcher = bench.steps
+    worktree = run_worktree(bench)
+
+    async def scenario() -> None:
+        await prepared(dispatcher, 7)
+        commit_link(worktree, link, target)
+        result = await reported(dispatcher, origin("implement"), stopped_for(link))
+
+        assert result.ending is StepEnding.CLEAN, result.summary
+        [stopped] = stop_comments(github)
+        assert f"which a human inspects first: {link}." in stopped
+        assert not git(workspace, "ls-remote", "origin", BRANCH["branch"])
 
     asyncio.run(scenario())
 
@@ -1555,6 +1653,131 @@ def test_the_implement_hook_fails_on_an_untracked_file_git_is_set_to_hide(tmp_pa
             "UncommittedWork: The workspace has changes no commit on agent/7-add-dark-mode "
             "holds:\n?? notes.md"
         )
+
+    asyncio.run(scenario())
+
+
+def commit_paths(directory: Path, *names: str) -> None:
+    """Commit a change to each of *names*, one commit each."""
+    for name in names:
+        (directory / name).parent.mkdir(parents=True, exist_ok=True)
+        commit(directory, name, "changed\n")
+
+
+def stopped_for(*protected: str) -> str:
+    """What a check says when the run's branch changes the *protected* paths."""
+    return (
+        f"ProtectedPathChanged: Branch {BRANCH['branch']} changes protected paths, which a human "
+        f"inspects before anything is pushed: {', '.join(protected)}."
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "protected"),
+    [
+        ((".github/workflows/ci.yml",), (".github/workflows/ci.yml",)),
+        (
+            (".mcp.json", "theme.py", ".githooks/pre-commit", ".git-notes.md"),
+            (".githooks/pre-commit", ".mcp.json"),
+        ),
+        (
+            (".claude/settings.json", ".claude/agents/reviewer.md"),
+            (".claude/agents/reviewer.md", ".claude/settings.json"),
+        ),
+    ],
+    ids=["workflow", "among-ordinary-changes", "agent-config"],
+)
+def test_the_implement_hook_stops_a_branch_that_changes_a_protected_path_for_a_human(
+    tmp_path, changed, protected
+):
+    bench = coder_at(tmp_path)
+    worktree = cut(bench)
+    commit_paths(worktree, *changed)
+    dispatcher = bench.steps
+
+    async def scenario() -> None:
+        result = await run_in(
+            dispatcher,
+            StepRunCommand(
+                step=CommandStepRun(run=["true"]),
+                hook="check_implementation",
+                origin=origin("implement"),
+                work_item={"issue": 7},
+                results=BRANCH,
+            ),
+        )
+
+        assert result.ending is StepEnding.NEEDS_HUMAN, result.summary
+        assert result.summary.endswith(stopped_for(*protected))
+
+    asyncio.run(scenario())
+
+
+@PROTECTED_LINKS
+def test_the_implement_hook_stops_a_branch_that_commits_a_link_to_a_protected_path(
+    tmp_path, link, target
+):
+    bench = coder_at(tmp_path)
+    worktree = cut(bench)
+    commit_link(worktree, link, target)
+    # The check reads the branch's commits, not what the checkout holds.
+    (worktree / link).unlink()
+    dispatcher = bench.steps
+
+    async def scenario() -> None:
+        result = await run_in(
+            dispatcher,
+            StepRunCommand(
+                step=CommandStepRun(run=["true"]),
+                hook="check_implementation",
+                origin=origin("implement"),
+                work_item={"issue": 7},
+                results=BRANCH,
+            ),
+        )
+
+        assert result.ending is StepEnding.NEEDS_HUMAN, result.summary
+        assert result.summary.endswith(stopped_for(link))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["moved", "in-a-merge"])
+def test_the_implement_hook_stops_a_branch_that_moves_a_protected_path_or_merges_one_in(
+    tmp_path, merged
+):
+    bench = coder_at(tmp_path)
+    workspace = bench.workspace
+    commit_paths(workspace, ".github/workflows/ci.yml")
+    git(workspace, "push", "origin", "main")
+    worktree = cut(bench)
+    if merged:
+        git(worktree, "switch", "-c", "side")
+        commit_paths(worktree, "side.py")
+        git(worktree, "switch", BRANCH["branch"])
+        git(worktree, "merge", "--no-ff", "--no-commit", "side")
+        commit_paths(worktree, ".githooks/pre-commit")
+        protected = ".githooks/pre-commit"
+    else:
+        git(worktree, "mv", ".github/workflows/ci.yml", "ci.yml")
+        git(worktree, "commit", "-m", "Move the workflow")
+        protected = ".github/workflows/ci.yml"
+    dispatcher = bench.steps
+
+    async def scenario() -> None:
+        result = await run_in(
+            dispatcher,
+            StepRunCommand(
+                step=CommandStepRun(run=["true"]),
+                hook="check_implementation",
+                origin=origin("implement"),
+                work_item={"issue": 7},
+                results=BRANCH,
+            ),
+        )
+
+        assert result.ending is StepEnding.NEEDS_HUMAN, result.summary
+        assert result.summary.endswith(stopped_for(protected))
 
     asyncio.run(scenario())
 
@@ -3694,6 +3917,26 @@ def test_the_answer_hook_records_a_reply_for_every_thread_once_its_fixes_are_com
             assert not any((workspace / ".scratch").glob("pr-*"))
         else:
             assert result.values == {}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "then", [writes_replies(FIXED_T1), ""], ids=["answering-threads", "no-feedback-yet"]
+)
+def test_the_answer_hook_stops_a_branch_that_changes_a_protected_path_for_a_human(
+    tmp_path, monkeypatch, then
+):
+    bench = pushed_branch(tmp_path)
+    commit_paths(run_worktree(bench), ".github/actions/setup/action.yml")
+    stub_client(tmp_path, monkeypatch, "claude", then + streaming(CLAUDE_STREAM))
+    dispatcher = bench.steps
+
+    async def scenario() -> None:
+        result = await answered(dispatcher, {"feedback": THREADS} if then else {})
+
+        assert result.ending is StepEnding.NEEDS_HUMAN, result.summary
+        assert result.summary.endswith(stopped_for(".github/actions/setup/action.yml"))
 
     asyncio.run(scenario())
 

@@ -14,6 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from kinby.core.protected_paths import changed_protected_paths
 from kinby.factories.file import FAILURE
 from kinby.plugins.hooks import HookResult
 from kinby.plugins.tools import tool
@@ -362,6 +363,7 @@ def report_needs_human(
     summary: str,
     run_id: str,
     workspace: Path,
+    folder: Path,
     *,
     branch: str | None = None,
     base: str | None = None,
@@ -372,7 +374,9 @@ def report_needs_human(
     which open issues are blocked behind it.
 
     Uncommitted work stays uncommitted in the run worktree. A push that fails is said in the
-    comment, so the report still reaches the human.
+    comment, so the report still reaches the human. A branch whose commits change a protected
+    path, as its run's *folder* holds it, is never pushed: the human inspects it first
+    (ADR 0139).
     """
     body = [
         f"The software factory stopped at step `{step}`: {summary}",
@@ -381,9 +385,15 @@ def report_needs_human(
     ]
     if branch is not None and base is not None:
         try:
-            if _ahead(workspace, branch, base, base_commit):
+            past = _past(workspace, base, base_commit)
+            if protected := changed_protected_paths(folder, branch, past):
+                body.append(
+                    f"`{branch}` is not pushed: its commits change protected paths, which a human "
+                    f"inspects first: {', '.join(protected)}."
+                )
+            elif _ahead(workspace, branch, past):
                 _push(workspace, branch)
-        except (CommandFailed, LostBase) as failed:
+        except (CommandFailed, LostBase, subprocess.CalledProcessError) as failed:
             body.append(f"Pushing `{branch}` failed: {failed}")
     if blocked := _blocked_behind(workspace, issue):
         body.append(
@@ -513,14 +523,18 @@ def _merged_base(workspace: Path, base: str) -> tuple[str, str] | None:
     return head, base
 
 
-def _ahead(workspace: Path, branch: str, base: str, base_commit: str) -> list[str]:
-    """The commits of *branch* past its base, or, once the base merged and left origin, past both
-    its last head and the branch it landed on. Past *base_commit* too, the commit the run
-    worktree was cut from, when the run recorded one."""
+def _past(workspace: Path, base: str, base_commit: str) -> list[str]:
+    """What the run's own commits are past, each as an excluding ``^ref``: its base, or, once the
+    base merged and left origin, both its last head and the branch it landed on. *base_commit*
+    too, the commit the run worktree was cut from, when the run recorded one."""
     merged = _merged_base(workspace, base)
-    past = (f"origin/{base}",) if merged is None else (merged[0], f"origin/{merged[1]}")
-    refs = (f"^{ref}" for ref in (*past, base_commit) if ref)
-    return _git(workspace, "rev-list", branch, *refs).split()
+    refs = (f"origin/{base}",) if merged is None else (merged[0], f"origin/{merged[1]}")
+    return [f"^{ref}" for ref in (*refs, base_commit) if ref]
+
+
+def _ahead(workspace: Path, branch: str, past: list[str]) -> list[str]:
+    """The commits of *branch* past *past*."""
+    return _git(workspace, "rev-list", branch, *past).split()
 
 
 def _push_fix_round(

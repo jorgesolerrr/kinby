@@ -24,6 +24,8 @@ from kinby.contracts import (
     ToolResult,
 )
 from kinby.core.events import EventLog
+from kinby.core.gate import evaluate
+from kinby.core.protected_paths import PROTECTED_PATHS
 from kinby.core.turn_runner import LangGraphRunner
 from kinby.core.turns import (
     ApprovalAnswer,
@@ -34,7 +36,9 @@ from kinby.core.turns import (
     TurnResult,
 )
 from kinby.instance import Instance, load_instance
-from kinby.instance.permissions import BashPolicy, GatePolicy, PermissionsError
+from kinby.instance.permissions import SHIPPED_POLICY, BashPolicy, GatePolicy, PermissionsError
+from kinby.plugins import Tool
+from kinby.plugins.defaults.files import edit, write
 
 _MODEL = "openai:gpt-5"
 
@@ -957,6 +961,164 @@ def test_full_access_allows_a_write_outside_the_workspace(tmp_path: Path) -> Non
         assert isinstance(result, TurnOutcome)
         assert target.read_text(encoding="utf-8") == "outside"
         assert not any(isinstance(payload, ApprovalRequested) for payload in payloads)
+
+    asyncio.run(scenario())
+
+
+def _gated(workspace: Path, mode: PermissionMode, path: str, tool: Tool) -> tuple[str, str]:
+    """How the shipped policy gates *tool* writing or editing *path* in *workspace*."""
+    arguments = {"path": path, "content": "x", "old": "a", "new": "b"}
+    call = ToolCall(call_id="call", name=tool.name, arguments=arguments, write=True)
+    decision = evaluate(SHIPPED_POLICY, mode, call, tool, workspace)
+    return decision.action.value, decision.rule
+
+
+@pytest.mark.parametrize("tool", [write, edit], ids=["write", "edit"])
+@pytest.mark.parametrize("protected", PROTECTED_PATHS)
+@pytest.mark.parametrize("beneath", ["", "/inner.txt"], ids=["itself", "beneath"])
+def test_auto_asks_and_full_access_allows_a_write_to_a_protected_path(
+    tmp_path: Path, tool: Tool, protected: str, beneath: str
+) -> None:
+    path = protected + beneath
+
+    assert _gated(tmp_path, PermissionMode.AUTO, path, tool) == (
+        "ask",
+        "mode.auto.protected_path",
+    )
+    assert _gated(tmp_path, PermissionMode.FULL_ACCESS, path, tool) == (
+        "allow",
+        "mode.full-access.write",
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "notes.md",
+        ".gitignore",
+        ".github/CODEOWNERS",
+        ".git/info/exclude",
+        ".claude-notes.md",
+        "docs/.claude/settings.json",
+    ],
+)
+def test_auto_allows_a_write_beside_the_protected_paths(tmp_path: Path, path: str) -> None:
+    assert _gated(tmp_path, PermissionMode.AUTO, path, write) == ("allow", "mode.auto.workspace")
+
+
+@pytest.mark.parametrize(
+    ("link", "target", "path"),
+    [
+        ("ci", ".github/workflows", "ci/build.yml"),
+        ("hooks", ".git/hooks", "hooks/pre-commit"),
+        ("servers.json", ".mcp.json", "servers.json"),
+        ("docs/agents", ".claude", "docs/agents/settings.json"),
+        (".claude", "notes", ".claude/settings.json"),
+    ],
+    ids=["into-workflows", "into-git-hooks", "onto-mcp-json", "nested-into-claude", "claude-out"],
+)
+def test_auto_asks_before_a_write_through_a_link_to_or_from_a_protected_path(
+    tmp_path: Path, link: str, target: str, path: str
+) -> None:
+    (tmp_path / target).parent.mkdir(parents=True, exist_ok=True)
+    if target.endswith(".json"):
+        (tmp_path / target).write_text("{}", encoding="utf-8")
+    else:
+        (tmp_path / target).mkdir()
+    (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / link).symlink_to(tmp_path / target)
+
+    assert _gated(tmp_path, PermissionMode.AUTO, path, write) == (
+        "ask",
+        "mode.auto.protected_path",
+    )
+    assert _gated(tmp_path, PermissionMode.FULL_ACCESS, path, edit) == (
+        "allow",
+        "mode.full-access.write",
+    )
+
+
+def test_auto_asks_before_a_write_by_absolute_path_through_a_linked_workspace(
+    tmp_path: Path,
+) -> None:
+    real = tmp_path / "real"
+    (real / "notes").mkdir(parents=True)
+    (real / ".claude").symlink_to(real / "notes")
+    workspace = tmp_path / "workspace"
+    workspace.symlink_to(real)
+
+    assert _gated(
+        workspace, PermissionMode.AUTO, str(workspace / ".claude" / "settings.json"), write
+    ) == ("ask", "mode.auto.protected_path")
+
+
+def _writes(path: str) -> ScriptedModel:
+    return ScriptedModel(
+        [
+            AIMessageChunk(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "write",
+                        "args": {"path": path, "content": "changed"},
+                        "id": "write-1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessageChunk(content="Done"),
+        ]
+    )
+
+
+@pytest.mark.parametrize("protected", PROTECTED_PATHS)
+def test_an_auto_turn_asks_before_writing_a_protected_path(tmp_path: Path, protected: str) -> None:
+    async def scenario() -> None:
+        instance = _instance(tmp_path, defaults=True)
+        (instance.path / "permissions.toml").write_text('mode = "auto"\n', encoding="utf-8")
+
+        result, payloads = await _run(instance, _writes(protected))
+
+        assert isinstance(result, ParkedTurn)
+        assert not (instance.manifest.workspace.path / protected).exists()
+        approval = next(payload for payload in payloads if isinstance(payload, ApprovalRequested))
+        assert (approval.name, approval.rule) == ("write", "mode.auto.protected_path")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("protected", PROTECTED_PATHS)
+def test_a_full_access_turn_writes_a_protected_path_unasked(tmp_path: Path, protected: str) -> None:
+    async def scenario() -> None:
+        instance = _instance(tmp_path, defaults=True)
+        (instance.path / "permissions.toml").write_text('mode = "full-access"\n', encoding="utf-8")
+
+        result, payloads = await _run(instance, _writes(protected))
+
+        assert isinstance(result, TurnOutcome)
+        written = instance.manifest.workspace.path / protected
+        assert written.read_text(encoding="utf-8") == "changed"
+        assert not any(isinstance(payload, ApprovalRequested) for payload in payloads)
+
+    asyncio.run(scenario())
+
+
+def test_an_auto_turn_asks_before_writing_through_a_link_into_a_protected_directory(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        instance = _instance(tmp_path, defaults=True)
+        workspace = instance.manifest.workspace.path
+        (workspace / ".github" / "workflows").mkdir(parents=True)
+        (workspace / "ci").symlink_to(workspace / ".github" / "workflows")
+        (instance.path / "permissions.toml").write_text('mode = "auto"\n', encoding="utf-8")
+
+        result, payloads = await _run(instance, _writes("ci/build.yml"))
+
+        assert isinstance(result, ParkedTurn)
+        assert not (workspace / ".github" / "workflows" / "build.yml").exists()
+        approval = next(payload for payload in payloads if isinstance(payload, ApprovalRequested))
+        assert approval.rule == "mode.auto.protected_path"
 
     asyncio.run(scenario())
 

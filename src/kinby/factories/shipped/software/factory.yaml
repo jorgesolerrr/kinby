@@ -85,7 +85,8 @@ steps:
       (ADRs 0081 and 0083). Every agent step runs in the run's own run worktree, so the session
       resumes from the directory it started in, and no other run's steps touch it. A ticket with
       nothing to do ends the run cancelled with no commit, once the session wrote why as
-      no_change.
+      no_change. Commits that change a protected path, such as a workflow or a git hook, stop the
+      run as needs human at once, and nothing is pushed (ADR 0139).
     engine: claude
     model: claude-opus-5-5
     effort: high
@@ -204,7 +205,8 @@ steps:
       checks-failed: { back: answer, max: 2 }
       waiting: { back: babysit, max: 30 }
 done_requires: [merge_ready]
-# Pushes the branch if it has commits ahead of its base, and leaves the run worktree as it is.
+# Pushes the branch if it has commits ahead of its base and they change no protected path, and
+# leaves the run worktree as it is.
 # Then labels the issue ready-for-human and comments the step the run stopped at and why, the run
 # id, how to retry, and the open issues blocked behind it.
 needs_human: { call: report_needs_human }
