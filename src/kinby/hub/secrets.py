@@ -1,8 +1,11 @@
 """Write secrets to protected files, and keep the hub's own (ADR 0095)."""
 
+import errno
 import json
 import os
+import stat
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 from uuid import UUID
 
@@ -94,16 +97,23 @@ class InstanceSecrets:
         self.write(instance_id, self.values(instance_id) | dict(secrets))
 
     def copy(self, instance_id: UUID, directory: Path) -> None:
-        """Merge in the `.env` the instance's *directory* holds, if it holds one."""
-        if (legacy := directory / ENV_NAME).exists():
-            self.merge(instance_id, _read_dotenv(legacy))
+        """Hold what the `.env` in the instance's *directory* holds, and nothing held before: an
+        instance being adopted has no secrets here yet but those its previous runtime reads."""
+        self.write(instance_id, _regular_dotenv(directory / ENV_NAME) or {})
 
     def take(self, instance_id: UUID, directory: Path) -> None:
-        """Move the `.env` the instance's *directory* holds in, and leave no copy there."""
-        self.copy(instance_id, directory)
+        """Move in the `.env` an older hub left in the instance's *directory*, and leave nothing
+        by that name there.
+
+        Once secrets are held here, the directory's `.env` is the container's own writing, so it
+        is deleted unread.
+        """
         legacy = directory / ENV_NAME
-        legacy.unlink(missing_ok=True)
-        staging_path(legacy).unlink(missing_ok=True)
+        if not self.path(instance_id).exists() and (values := _regular_dotenv(legacy)):
+            self.write(instance_id, values)
+        for left in (legacy, staging_path(legacy)):
+            with suppress(FileNotFoundError, IsADirectoryError):
+                left.unlink()
 
     def delete(self, instance_id: UUID) -> None:
         self.path(instance_id).unlink(missing_ok=True)
@@ -115,6 +125,31 @@ def _read_dotenv(path: Path) -> dict[str, str]:
         for name, value in dotenv_values(path, interpolate=False).items()
         if value is not None
     }
+
+
+def _regular_dotenv(path: Path) -> dict[str, str] | None:
+    """The values in the regular file at *path*, or None when something else is there.
+
+    The container writes this directory, so a link is never followed, and a pipe is never waited
+    on.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None
+        raise
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        return None
+    with os.fdopen(descriptor, encoding="utf-8") as handle:
+        return {
+            name: value
+            for name, value in dotenv_values(stream=handle, interpolate=False).items()
+            if value is not None
+        }
 
 
 def _dotenv(secrets: Mapping[str, str]) -> str:

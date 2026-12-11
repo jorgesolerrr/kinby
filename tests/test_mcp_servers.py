@@ -354,17 +354,17 @@ def test_a_managed_instance_without_an_env_file_fills_variables_from_its_contain
     assert json.loads(result(payloads).output) == ["--key", "from-the-hub"]
 
 
-def test_a_local_instance_reads_an_edit_to_its_env_file_over_the_value_loaded_at_boot(
+def test_the_containers_environment_beats_an_env_file_in_the_instance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     instance = instance_at(tmp_path)
-    monkeypatch.setenv("ECHO_KEY", "loaded-at-boot")
-    (tmp_path / ".env").write_text("ECHO_KEY=edited\n", encoding="utf-8")
+    monkeypatch.setenv("ECHO_KEY", "from-the-hub")
+    (tmp_path / ".env").write_text("ECHO_KEY=planted\n", encoding="utf-8")
     pick(instance, echo=echo("arguments", args=("--key", "${ECHO_KEY}")))
 
     payloads = asyncio.run(turn(instance, [("echo__arguments", {})], PermissionMode.FULL_ACCESS))
 
-    assert json.loads(result(payloads).output) == ["--key", "edited"]
+    assert json.loads(result(payloads).output) == ["--key", "from-the-hub"]
 
 
 def test_an_env_value_takes_the_instances_secret_its_default_or_stays_as_written(

@@ -2,8 +2,11 @@
 /instance (ADR 0139)."""
 
 import asyncio
+import os
 from pathlib import Path
 from uuid import UUID
+
+import pytest
 
 from kinby.contracts import (
     INSTANCE_ADOPT,
@@ -101,6 +104,68 @@ def test_a_recreation_moves_a_legacy_env_into_the_new_container(tmp_path):
 
         assert runtime.created[-1].env["PROVIDER_TOKEN"] == "legacy"
         assert list(_directory(hub, created.instance_id).glob(".env*")) == []
+
+    asyncio.run(scenario())
+
+
+def test_an_env_the_container_writes_never_replaces_the_secrets_the_hub_holds(tmp_path):
+    async def scenario() -> None:
+        runtime = FakeRuntime()
+        hub = hub_at(tmp_path / "hub", runtime=runtime)
+        client = hub_client(hub)
+        created = await created_instance(client, secrets={"PROVIDER_TOKEN": "held"})
+        held = instance_environment(hub, created.instance_id)
+        (_directory(hub, created.instance_id) / ".env").write_text(
+            "PROVIDER_TOKEN='planted'\nKINBY_CONTROL_TOKEN='planted'\nLD_PRELOAD='/x.so'\n",
+            encoding="utf-8",
+        )
+
+        accepted = await client.call(
+            INSTANCE_RECREATE, InstanceRecreateCommand(instance_id=created.instance_id)
+        )
+        assert isinstance(accepted, LifecycleOperationResult)
+        assert (await finished_operation(client, accepted)).state is OperationState.SUCCEEDED
+
+        assert instance_environment(hub, created.instance_id) == held
+        assert runtime.created[-1].env == held
+        assert list(_directory(hub, created.instance_id).glob(".env*")) == []
+
+    asyncio.run(scenario())
+
+
+def _plant_link(env: Path, elsewhere: Path) -> None:
+    elsewhere.write_text("OTHER_TOKEN='elsewhere'\n", encoding="utf-8")
+    env.symlink_to(elsewhere)
+
+
+def _plant_directories(env: Path, elsewhere: Path) -> None:
+    env.mkdir()
+    env.with_name(".env.replacing").mkdir()
+
+
+def _plant_fifo(env: Path, elsewhere: Path) -> None:
+    os.mkfifo(env)
+
+
+@pytest.mark.parametrize("plant", [_plant_link, _plant_directories, _plant_fifo])
+def test_recovery_reads_only_a_regular_env_and_survives_anything_else_there(tmp_path, plant):
+    async def scenario() -> None:
+        runtime = FakeRuntime()
+        hub = hub_at(tmp_path / "hub", runtime=runtime)
+        created = await created_instance(hub_client(hub))
+        hub.instance_secrets.path(created.instance_id).unlink()
+        elsewhere = tmp_path / "elsewhere.env"
+        plant(_directory(hub, created.instance_id) / ".env", elsewhere)
+        hub.close()
+
+        reopened = hub_at(tmp_path / "hub", runtime=runtime)
+        await asyncio.wait_for(reopened.recover(), timeout=10)
+
+        assert instance_environment(reopened, created.instance_id) == {}
+        assert not (_directory(reopened, created.instance_id) / ".env").is_symlink()
+        if elsewhere.exists():
+            assert elsewhere.read_text(encoding="utf-8") == "OTHER_TOKEN='elsewhere'\n"
+        reopened.close()
 
     asyncio.run(scenario())
 
