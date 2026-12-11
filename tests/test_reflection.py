@@ -159,7 +159,9 @@ async def wake_reflection(turns: Turns, store: ThreadStore) -> UUID:
 async def until(log: EventLog, thread_id: UUID, stop: Callable[[Event], bool]) -> list[Event]:
     subscription = (await log.subscribe(thread_id)).items
     events: list[Event] = []
-    async with asyncio.timeout(5):
+    # A deadline, not a wait: a turn alone closes in a second, but on a runner busy with the
+    # whole suite it has taken over five.
+    async with asyncio.timeout(30):
         async for event in subscription:
             events.append(event)
             if stop(event):
