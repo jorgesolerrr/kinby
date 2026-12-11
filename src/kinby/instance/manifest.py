@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from collections.abc import Callable, Mapping, MutableMapping
@@ -526,15 +527,23 @@ def _read_manifest(instance_path: Path) -> RawManifest:
         raise _manifest_error(exc) from exc
 
 
+_CONTROL_TOKEN_VARIABLE = "KINBY_CONTROL_TOKEN"
+
+
 def load_instance(
     directory: Path,
     *,
     matching_rule: MatchingRule = "explicit directory",
     model_override: str | None = None,
 ) -> Instance:
-    """Load one instance for boot, including its non-overriding environment."""
+    """Load one instance for boot, including its non-overriding environment.
+
+    A hub-managed container already carries its environment (including ``KINBY_CONTROL_TOKEN``),
+    so it ignores any ``.env`` planted inside the instance directory (ADR 0139).
+    """
     instance_path = Path(directory).resolve()
-    load_dotenv(instance_path / ENV_NAME, override=False)
+    if not os.environ.get(_CONTROL_TOKEN_VARIABLE):
+        load_dotenv(instance_path / ENV_NAME, override=False)
     return inspect_instance(
         instance_path,
         matching_rule=matching_rule,

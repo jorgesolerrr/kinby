@@ -367,6 +367,21 @@ def test_the_containers_environment_beats_an_env_file_in_the_instance(
     assert json.loads(result(payloads).output) == ["--key", "from-the-hub"]
 
 
+def test_a_managed_instance_ignores_an_unset_variable_planted_in_its_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    instance = instance_at(tmp_path)
+    monkeypatch.setenv(CONTROL_TOKEN_VARIABLE, "hub-token")
+    monkeypatch.delenv("ECHO_KEY", raising=False)
+    (tmp_path / ".env").write_text("ECHO_KEY=planted\n", encoding="utf-8")
+    pick(instance, echo=echo("arguments", args=("--key", "${ECHO_KEY}")))
+
+    asyncio.run(turn(instance, [], PermissionMode.FULL_ACCESS))
+
+    assert "ECHO_KEY" not in os.environ
+    assert "ECHO_KEY" in failed_mcp_servers(instance.manifest.state_dir)["echo"]
+
+
 def test_an_env_value_takes_the_instances_secret_its_default_or_stays_as_written(
     tmp_path: Path,
 ) -> None:
