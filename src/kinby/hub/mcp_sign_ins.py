@@ -25,6 +25,7 @@ from kinby.contracts import (
     McpSignInSetup,
 )
 from kinby.core.errors import McpSignInFailed, McpSignInPending
+from kinby.core.redaction import SecretRegistry
 from kinby.hub.secrets import replace_protected
 from kinby.instance.skills_lock import LockedMcpServer
 from kinby.plugins.mcp import filled
@@ -109,16 +110,25 @@ class McpSignIns:
     """
 
     def __init__(
-        self, directory: Path, key: Callable[[], Fernet], clock: Callable[[], datetime]
+        self,
+        directory: Path,
+        key: Callable[[], Fernet],
+        clock: Callable[[], datetime],
+        redaction: SecretRegistry,
     ) -> None:
+        """Each token and client secret a sign-in holds is redacted by *redaction* from the
+        moment the hub keeps it."""
         self._directory = directory
         self._key = key
         self._clock = clock
+        self._redaction = redaction
         self._running: dict[str, _Running] = {}
         #: The last sign-in started to each server, which may still run after the browser came
         #: back, until its token exchange ends.
         self._last: dict[tuple[UUID, McpServerName], asyncio.Task[None]] = {}
         self._renewing: defaultdict[UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
+        for path in directory.glob("*.mcp-sign-ins"):
+            self._register(self._opened(path))
 
     def setup(self, instance_id: UUID, server: McpServerName) -> McpSignInSetup:
         kept = self._read(instance_id).get(server)
@@ -285,6 +295,9 @@ class McpSignIns:
         path = self._path(instance_id)
         if not path.exists():
             return {}
+        return self._opened(path)
+
+    def _opened(self, path: Path) -> dict[McpServerName, SignedIn | Failed]:
         from kinby.hub.mcp_sign_in_flow import KEPT
 
         return KEPT.validate_json(self._key().decrypt(path.read_bytes()))
@@ -293,6 +306,7 @@ class McpSignIns:
         if not kept:
             self.forget(instance_id)
             return
+        self._register(kept)
         from kinby.hub.mcp_sign_in_flow import KEPT
 
         self._directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -302,6 +316,20 @@ class McpSignIns:
 
     def _path(self, instance_id: UUID) -> Path:
         return self._directory / f"{instance_id}.mcp-sign-ins"
+
+    def _register(self, kept: Mapping[McpServerName, SignedIn | Failed]) -> None:
+        from kinby.hub.mcp_sign_in_flow import SignedIn
+
+        for each in kept.values():
+            if isinstance(each, SignedIn):
+                secrets = (
+                    each.tokens.access_token,
+                    each.tokens.refresh_token,
+                    each.client.client_secret,
+                )
+                for secret in secrets:
+                    if secret is not None:
+                        self._redaction.register(secret)
 
 
 async def _issuer(url: str) -> str | None:

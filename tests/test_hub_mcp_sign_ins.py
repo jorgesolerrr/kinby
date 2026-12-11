@@ -36,6 +36,7 @@ from kinby.contracts import (
     McpSignInStartResult,
     Scope,
 )
+from kinby.core.redaction import REDACTED
 from kinby.hub import Hub
 from kinby.hub.mcp_sign_ins import CALLBACK_PATH
 from kinby.instance import Serve
@@ -646,3 +647,29 @@ def test_signing_in_again_while_a_renewal_runs_keeps_the_new_sign_in(
         ]
 
     asyncio.run(scenario())
+
+
+def test_every_token_of_a_sign_in_reads_redacted_renewed_and_after_a_restart(
+    tmp_path, oauth_server: OAuthMcpServer
+):
+    async def scenario() -> set[str]:
+        clock = _Clock()
+        hub = _hub(tmp_path, clock=clock)
+        instance_id = await _picked(hub, {"url": oauth_server.url})
+        async with served(hub) as address:
+            await _signed_in(hub, instance_id, address)
+            signed_in = oauth_server.tokens()
+            clock.now += timedelta(minutes=58)
+            await _token(hub, address, instance_id)
+        renewed = set(oauth_server.tokens()) - set(signed_in)
+        for token in (*signed_in, *renewed):
+            assert hub.redaction.scrub(token) == REDACTED, token
+        hub.close()
+        return renewed
+
+    kept = asyncio.run(scenario())
+    reopened = _hub(tmp_path)
+
+    assert kept
+    for token in kept:
+        assert reopened.redaction.scrub(token) == REDACTED, token

@@ -30,6 +30,7 @@ from kinby.contracts import (
     AccessToken,
     FrameType,
 )
+from kinby.core.redaction import SecretRegistry
 from kinby.hub import Hub, HubAccess, HubContractServer, HubRegistry
 from kinby.hub.access import SessionId
 from kinby.instance import Serve
@@ -580,7 +581,7 @@ def test_a_failed_login_opens_no_session(tmp_path: Path, token: str) -> None:
 
 
 def test_login_opens_a_session_only_for_the_current_token(tmp_path: Path) -> None:
-    access = HubAccess(HubRegistry(tmp_path / "hub"))
+    access = HubAccess(HubRegistry(tmp_path / "hub"), SecretRegistry())
     token = access.issue()
     assert token is not None
 
@@ -592,7 +593,7 @@ def test_login_opens_a_session_only_for_the_current_token(tmp_path: Path) -> Non
 
 
 def _login_versus_rotate(directory: Path) -> None:
-    access = HubAccess(HubRegistry(directory))
+    access = HubAccess(HubRegistry(directory), SecretRegistry())
     token = access.issue()
     assert token is not None
     barrier = threading.Barrier(2)
@@ -630,7 +631,7 @@ def test_concurrent_first_starts_keep_one_access_token(tmp_path: Path) -> None:
     lock = threading.Lock()
 
     def issue() -> None:
-        token = HubAccess(HubRegistry(directory)).issue()
+        token = HubAccess(HubRegistry(directory), SecretRegistry()).issue()
         with lock:
             issued.append(token)
 
@@ -642,7 +643,7 @@ def test_concurrent_first_starts_keep_one_access_token(tmp_path: Path) -> None:
 
     kept = [token for token in issued if token is not None]
     assert len(kept) == 1
-    assert HubAccess(HubRegistry(directory)).accepts(kept[0]) is True
+    assert HubAccess(HubRegistry(directory), SecretRegistry()).accepts(kept[0]) is True
 
 
 def test_a_reconnecting_client_finds_the_operation_whose_answer_it_lost(tmp_path: Path) -> None:

@@ -7,6 +7,7 @@ import pytest
 
 from kinby.cli import main
 from kinby.contracts import HUB_SCOPES, UPDATE_SCOPES, AccessToken
+from kinby.core.redaction import SecretRegistry
 from kinby.hub import (
     HubAccess,
     HubRegistry,
@@ -165,7 +166,7 @@ def test_a_starting_hub_reports_what_lifecycle_recovery_found(capsys):
 
 def test_hub_update_token_rotate_issues_a_token_that_only_runs_updates(tmp_path, capsys):
     directory = tmp_path / "hub"
-    access = HubAccess(HubRegistry(directory))
+    access = HubAccess(HubRegistry(directory), SecretRegistry())
     token = access.issue()
     assert token is not None
 
@@ -182,7 +183,7 @@ def test_hub_update_token_rotate_issues_a_token_that_only_runs_updates(tmp_path,
 
 def test_hub_token_rotate_replaces_the_token_and_ends_sessions(tmp_path, capsys):
     directory = tmp_path / "hub"
-    access = HubAccess(HubRegistry(directory))
+    access = HubAccess(HubRegistry(directory), SecretRegistry())
     first = access.issue()
     assert first is not None
     session = access.login(first)
