@@ -54,7 +54,7 @@ from kinby.core.errors import (
 )
 from kinby.core.held_results import HeldResults
 from kinby.core.prompt import render_client_message
-from kinby.core.redaction import SecretRegistry, container_secrets
+from kinby.core.redaction import SecretRegistry, container_secrets, scrub_json_line
 from kinby.core.run_worktrees import (
     RunWorktreeError,
     cut_run_worktree,
@@ -156,9 +156,6 @@ class WorkbenchSteps:
 
     async def _bounded(self, command: StepRunCommand) -> StepResult:
         result = await self._run(command)
-        origin = command.origin
-        transcript = self._transcript(origin.run_id, origin.step, command.attempt or 0)
-        await asyncio.to_thread(self._redact_file, transcript)
         values = {
             name: self._secrets.scrub(value) if isinstance(value, str) else value
             for name, value in result.values.items()
@@ -168,14 +165,6 @@ class WorkbenchSteps:
                 update={"summary": self._secrets.scrub(result.summary), "values": values}
             )
         )
-
-    def _redact_file(self, path: Path) -> None:
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except FileNotFoundError:
-            return
-        if (redacted := self._secrets.scrub(text)) != text:
-            path.write_text(redacted, encoding="utf-8")
 
     async def remove_folder(self, command: RunFolderRemoveCommand) -> RunFolderRemoveResult:
         """Remove the run's folder, and a run worktree's branch, whichever exist. A directory
@@ -218,10 +207,13 @@ class WorkbenchSteps:
         """The text of a file of the workspace, for the owner of one of its lines."""
         path = self._inside(command.path)
         try:
-            text = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
+            text = await asyncio.to_thread(self._read_redacted, path)
         except OSError as exc:
             raise WorkspaceReadFailed(f'"{command.path}" cannot be read: {exc.strerror}') from exc
-        return WorkbenchFileReadResult(text=self._secrets.scrub(text)[:OUTPUT_CAP])
+        return WorkbenchFileReadResult(text=text[:OUTPUT_CAP])
+
+    def _read_redacted(self, path: Path) -> str:
+        return self._secrets.scrub(path.read_text(encoding="utf-8", errors="replace"))
 
     async def list_directory(
         self, command: WorkbenchDirectoryListCommand
@@ -278,23 +270,26 @@ class WorkbenchSteps:
         size. A line that is no JSON object, such as one a killed client left half written, is
         skipped. One too large for any page reads as a ``cut`` event that gives its size."""
         path = self._transcript(command.run_id, command.step, command.attempt)
+        return await asyncio.to_thread(self._read_transcript_page, path, command.cursor)
+
+    def _read_transcript_page(self, path: Path, cursor: int) -> FactoryRunTranscript:
         try:
-            text = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
-            lines = self._secrets.scrub(text).splitlines()
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except FileNotFoundError:
-            lines = []
+            return FactoryRunTranscript(events=[], cursor=None)
         page: list[dict[str, JsonValue] | None] = []
         size = 0
-        for line in lines[command.cursor :]:
-            length = len(line.encode())
+        for line in lines[cursor:]:
+            scrubbed = scrub_json_line(line, self._secrets.scrub)
+            length = len(scrubbed.encode())
             if length > _PAGE_BYTES:
                 page.append({"type": "cut", "bytes": length})
                 continue
             size += length
             if size > _PAGE_BYTES:
                 break
-            page.append(_event(line))
-        end = command.cursor + len(page)
+            page.append(_event(scrubbed))
+        end = cursor + len(page)
         return FactoryRunTranscript(
             events=[event for event in page if event is not None],
             cursor=end if end < len(lines) else None,

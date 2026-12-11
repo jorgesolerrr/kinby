@@ -4,6 +4,7 @@ never in its workspace (ADR 0139)."""
 
 import asyncio
 import base64
+import importlib
 import json
 import logging
 from pathlib import Path
@@ -12,8 +13,10 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from kinby.cli import main as cli_entrypoint
 from kinby.contracts import (
     CodeStepRun,
+    CodingClient,
     CommandStepRun,
     FactoryRunTranscript,
     FactoryRunTranscriptCommand,
@@ -24,6 +27,7 @@ from kinby.contracts import (
     WorkbenchCommandRunCommand,
     WorkbenchFileReadCommand,
 )
+from kinby.core.coding_clients import run_coding_client
 from kinby.core.redaction import REDACTED, RedactingFormatter, SecretRegistry, container_secrets
 from kinby.plugins.defaults.shell import OUTPUT_CAP
 from tests.test_hub_factories import write_factory
@@ -71,6 +75,24 @@ def test_a_registered_secret_reads_redacted_in_each_form_it_is_written_in(writte
     secrets = _registry(SECRET, 'pa"ss/wo\\rd\nline')
 
     assert secrets.scrub(f"before {written} after") == f"before {REDACTED} after"
+
+
+def test_a_secret_with_surrounding_whitespace_is_redacted_in_its_original_and_trimmed_forms():
+    raw = " swordfish-2026\n"
+    secrets = _registry(raw, "        ", "  short ")
+
+    for written in (
+        raw,
+        "swordfish-2026",
+        base64.b64encode(raw.encode()).decode(),
+        base64.b64encode(raw.encode()).decode().rstrip("="),
+        base64.b64encode(b"swordfish-2026").decode(),
+        quote(raw),
+        quote_plus(raw),
+        json.dumps(raw)[1:-1],
+    ):
+        assert secrets.scrub(f"x {written} y") == f"x {REDACTED} y"
+    assert secrets.scrub("        and   short ") == "        and   short "
 
 
 def test_a_secret_shorter_than_eight_characters_is_never_redacted():
@@ -541,3 +563,173 @@ def test_a_secret_across_the_start_of_a_coding_clients_error_tail_reads_redacted
     result = asyncio.run(workbench.run(_command(uuid4(), IMPLEMENT, PLAIN)))
 
     assert result.summary.endswith("\n" + REDACTED + "x" * (2_000 - len(token) + 5))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "€" * 11_356 + SECRET,
+        (SECRET + "\n") * 1_100 + "y" * 1_068 + SECRET,
+    ],
+    ids=["multibyte-utf8", "repeated-secrets"],
+)
+def test_a_secret_at_the_raw_byte_cap_of_run_capped_does_not_leak(tmp_path, monkeypatch, payload):
+    monkeypatch.setenv("ACME_API_KEY", SECRET)
+    workbench = _workbench(tmp_path, None)
+    (tmp_path / "workbench" / "workspace" / "stream.txt").write_text(payload, encoding="utf-8")
+    workbench_id = uuid4()
+
+    ran = asyncio.run(
+        workbench.run_command(
+            WorkbenchCommandRunCommand(workbench_id=workbench_id, command="cat stream.txt")
+        )
+    )
+
+    assert SECRET[:10] not in ran.output
+    assert SECRET not in ran.output
+
+
+def test_a_secret_at_the_raw_byte_cap_of_stderr_does_not_leak(tmp_path, monkeypatch):
+    instance = _leaky_instance(tmp_path, monkeypatch)
+    (instance.manifest.workspace.path / "err.txt").write_text(
+        "€" * 11_356 + SECRET, encoding="utf-8"
+    )
+    read: Call = ("bash", {"command": "cat err.txt >&2"})
+
+    [result] = _turn(instance, StepModel(read))
+
+    assert SECRET[:10] not in result.output
+    assert SECRET not in result.output
+
+
+def test_run_coding_client_redacts_its_summary_and_streams_redacted_transcript_before_finish(
+    tmp_path, monkeypatch
+):
+    secrets = _registry(SECRET)
+    ready = tmp_path / "ready"
+    stream = [
+        {"type": "system", "subtype": "init", "session_id": "claude-1"},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": f"saw {SECRET}"}]}},
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "session_id": "claude-1",
+            "result": f"done with {SECRET}",
+        },
+    ]
+    script = (
+        f"print({json.dumps(json.dumps(stream[0]))}, flush=True)\n"
+        f"print({json.dumps(json.dumps(stream[1]))}, flush=True)\n"
+        f"Path({str(ready)!r}).write_text('ok')\n"
+        "time.sleep(5)\n"
+    )
+    stub_client(tmp_path, monkeypatch, "claude", script)
+    transcript = tmp_path / "transcript.jsonl"
+
+    async def cancelled_mid_run() -> str:
+        task = asyncio.create_task(
+            run_coding_client(
+                CodingClient.CLAUDE,
+                "hi",
+                tmp_path,
+                instance=None,
+                state_dir=tmp_path / "state",
+                resume=None,
+                timeout_seconds=30,
+                model=None,
+                effort=None,
+                transcript=transcript,
+                redact=secrets.scrub,
+            )
+        )
+        while not ready.exists() or len(transcript.read_text().splitlines()) < 2:
+            await asyncio.sleep(0.02)
+        in_flight = transcript.read_text()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return in_flight
+
+    in_flight = asyncio.run(cancelled_mid_run())
+    assert f"saw {REDACTED}" in in_flight
+    assert SECRET not in in_flight
+    assert SECRET not in transcript.read_text()
+
+    done_script = "".join(f"print({json.dumps(json.dumps(event))})\n" for event in stream)
+    stub_client(tmp_path, monkeypatch, "claude", done_script)
+    ran = asyncio.run(
+        run_coding_client(
+            CodingClient.CLAUDE,
+            "hi",
+            tmp_path,
+            instance=None,
+            state_dir=tmp_path / "state",
+            resume=None,
+            timeout_seconds=30,
+            model=None,
+            effort=None,
+            transcript=transcript,
+            redact=secrets.scrub,
+        )
+    )
+    assert ran.summary == f"done with {REDACTED}"
+    assert SECRET not in transcript.read_text()
+
+
+def test_a_numeric_password_does_not_drop_transcript_events(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PASSWORD", "12345678")
+    stream = [
+        {"type": "system", "subtype": "init", "session_id": "claude-1"},
+        {"type": "tool", "args": {"port": 12345678, "note": "pw=12345678"}},
+    ]
+    stub_client(
+        tmp_path,
+        monkeypatch,
+        "claude",
+        "".join(f"print({json.dumps(json.dumps(event))})\n" for event in stream),
+    )
+    workbench = _workbench(tmp_path, None)
+    run_id = uuid4()
+
+    asyncio.run(workbench.run(_command(run_id, IMPLEMENT, PLAIN)))
+    page = asyncio.run(
+        workbench.transcript(
+            FactoryRunTranscriptCommand(run_id=run_id, step=IMPLEMENT.kind, attempt=1, cursor=0)
+        )
+    )
+
+    kept = tmp_path / "workbench" / "transcripts" / str(run_id) / IMPLEMENT.kind / "1.jsonl"
+    raw_lines = kept.read_text(encoding="utf-8").splitlines()
+    assert all(isinstance(json.loads(line), dict) for line in raw_lines)
+    assert "12345678" not in kept.read_text(encoding="utf-8")
+    assert page.events == [
+        {"type": "system", "subtype": "init", "session_id": "claude-1"},
+        {"type": "tool", "args": {"port": REDACTED, "note": f"pw={REDACTED}"}},
+    ]
+
+
+def test_repl_connect_redacts_logs(monkeypatch, capsys):
+    monkeypatch.setenv("KINBY_TOKEN", SECRET)
+
+    def fake_repl_on_server(url: str, thread_id: UUID | None) -> int:
+        logger = logging.getLogger("kinby.test.repl_connect")
+        logger.warning(f"inline {SECRET}")
+        logger.warning("arg %s", SECRET)
+        try:
+            raise RuntimeError(f"boom {SECRET}")
+        except RuntimeError:
+            logger.exception("failed")
+        return 0
+
+    cli_module = importlib.import_module("kinby.cli.main")
+    monkeypatch.setattr(cli_module, "_repl_on_server", fake_repl_on_server)
+
+    code = cli_entrypoint(["repl", "--connect", "http://127.0.0.1:9"])
+
+    err = capsys.readouterr().err
+    assert code == 0
+    assert SECRET not in err
+    assert f"inline {REDACTED}" in err
+    assert f"arg {REDACTED}" in err
+    assert f"RuntimeError: boom {REDACTED}" in err

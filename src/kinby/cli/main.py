@@ -77,7 +77,12 @@ from kinby.core.events import EventLog
 from kinby.core.pricing import instance_prices, instance_windows
 from kinby.core.prompt import assemble_system_prompt
 from kinby.core.receiver import Receiver
-from kinby.core.redaction import RedactingFormatter, SecretRegistry, container_secrets
+from kinby.core.redaction import (
+    RedactingFormatter,
+    SecretRegistry,
+    container_secrets,
+    environment_secrets,
+)
 from kinby.core.routing import Dispatcher
 from kinby.core.runtime import boot_instance
 from kinby.core.runtime_lock import InstanceBusyError, runtime_lock
@@ -1311,6 +1316,7 @@ def main(
                     )
                     return 1
                 if args.connect:
+                    _redact_logs(environment_secrets())
                     return _repl_on_server(args.connect, thread_id)
                 instance = _load_selected_instance(args, model_override=args.model)
                 _redact_logs(container_secrets(instance.manifest.state_dir))

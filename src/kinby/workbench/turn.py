@@ -42,7 +42,7 @@ from kinby.core.errors import CoreError
 from kinby.core.events import EventLog
 from kinby.core.pricing import price_map, token_cost
 from kinby.core.prompt import render_step_message
-from kinby.core.redaction import SecretRegistry
+from kinby.core.redaction import SecretRegistry, scrub_json_line
 from kinby.core.session_recalls import SessionAttempt
 from kinby.core.steps import last_message, step_failed
 from kinby.core.turn_runner import LangGraphRunner, ModelFactory
@@ -144,7 +144,7 @@ async def run_turn(
     async def emit(payload: Payload) -> Event:
         event = await log.append(turn.thread_id, turn.turn_id, payload)
         events.append(event)
-        line = event.model_dump_json() + "\n"
+        line = scrub_json_line(event.model_dump_json(), secrets.scrub) + "\n"
         await asyncio.to_thread(_append, transcript, line)
         return event
 

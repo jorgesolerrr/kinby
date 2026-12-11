@@ -12,12 +12,13 @@ import os
 import re
 import shutil
 from collections.abc import Callable, Collection, Iterable, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
+from typing import IO
 
 from kinby.contracts import (
     CodingClient,
@@ -31,6 +32,7 @@ from kinby.contracts import (
     TokenTotals,
     UsageSource,
 )
+from kinby.core.redaction import scrub_json_line
 from kinby.core.session_recalls import session_environment
 from kinby.core.steps import (
     ProcessExited,
@@ -124,8 +126,8 @@ async def run_coding_client(
 
     A `kinby` command the client runs finds *instance*, wherever the workspace is, and knows the
     step of the run *origin* names and the *attempt* at it, when a step runs the client. The
-    client's event stream is written to *transcript*, when given. The tail of a failed client's
-    error output its summary keeps is cut once *redact* has redacted it.
+    client's event stream is redacted with *redact* before it is written to *transcript*, when
+    given, and the returned summary and failed error tail are redacted with *redact* as well.
 
     Claude and agy keep their sessions in *state_dir*, which outlives the container. When Claude no
     longer has *resume*, the prompt runs once more in a new session, and that run is the one
@@ -188,47 +190,55 @@ async def _run(
         try:
             held.enter_context(_keep_agy_state(state_dir))
         except OSError as exc:
-            return CodingRun(StepEnding.FAILED, f"agy could not start: {exc}", None, None, None), ""
-    # Files rather than pipes: a task the client leaves running can hold a pipe open, and what
-    # a killed client wrote survives it.
-    with (
-        held,
-        TemporaryFile() as stdin,
-        TemporaryFile() if transcript is None else transcript.open("w+b") as stdout,
-        TemporaryFile() as stderr,
-    ):
+            summary = redact(f"agy could not start: {exc}")
+            return CodingRun(StepEnding.FAILED, summary, None, None, None), ""
+    # Pipe stdout through a line redactor so secrets never reach *transcript* on disk, while
+    # run_subprocess tears down the process tree on exit, timeout, or cancellation so the write
+    # end always closes and the reader drains what the client wrote before stopping.
+    with held, TemporaryFile() as stdin, TemporaryFile() as stderr:
         stdin.write(_input(client, prompt).encode())
         stdin.seek(0)
-        outcome = await run_subprocess(
-            _command(client, workspace, resume, model, effort),
-            cwd=workspace,
-            env=_environment(client, instance, state_dir, timeout_seconds, secrets)
-            | ({} if origin is None else session_environment(origin, attempt)),
-            deadline=deadline,
-            stdin=stdin,
-            stdout=stdout,
-            stderr=stderr,
-        )
+        reader, writer = _pipe()
+        drain = asyncio.create_task(asyncio.to_thread(_stream_output, reader, transcript, redact))
+        try:
+            try:
+                outcome = await run_subprocess(
+                    _command(client, workspace, resume, model, effort),
+                    cwd=workspace,
+                    env=_environment(client, instance, state_dir, timeout_seconds, secrets)
+                    | ({} if origin is None else session_environment(origin, attempt)),
+                    deadline=deadline,
+                    stdin=stdin,
+                    stdout=writer,
+                    stderr=stderr,
+                )
+            finally:
+                writer.close()
+            output = await drain
+        except BaseException:
+            with suppress(Exception):
+                await asyncio.shield(drain)
+            raise
         if isinstance(outcome, ProcessStartError):
             ran = CodingRun(
                 StepEnding.FAILED,
-                f"{client} could not start: {outcome.message}",
+                redact(f"{client} could not start: {outcome.message}"),
                 None,
                 None,
                 None,
             )
             return ran, ""
-        stdout.seek(0)
         stderr.seek(0)
-        output, errors = (
-            stdout.read().decode(errors="replace"),
-            stderr.read().decode(errors="replace"),
-        )
+        errors = stderr.read().decode(errors="replace")
     events = _json_events(output)
     parse = {CodingClient.CLAUDE: _claude, CodingClient.CODEX: _codex, CodingClient.AGY: _agy}
     said, reported = parse[client](events, outcome.duration_ms)
     ran = CodingRun(
-        StepEnding.CLEAN, said, reported.session, reported, reported.session or _started(events)
+        StepEnding.CLEAN,
+        redact(said),
+        reported.session,
+        reported,
+        reported.session or _started(events),
     )
     match outcome:
         case ProcessTimedOut():
@@ -243,6 +253,40 @@ async def _run(
             tail = redact(errors.strip())[-_ERROR_TAIL:]
             reason = f"{client} exited with code {code}.\n{tail}".strip()
             return _ended(ran, StepEnding.FAILED, reason), errors
+
+
+def _pipe() -> tuple[IO[bytes], IO[bytes]]:
+    read_fd, write_fd = os.pipe()
+    try:
+        reader = os.fdopen(read_fd, "rb")
+    except BaseException:
+        os.close(read_fd)
+        os.close(write_fd)
+        raise
+    try:
+        writer = os.fdopen(write_fd, "wb", buffering=0)
+    except BaseException:
+        reader.close()
+        os.close(write_fd)
+        raise
+    return reader, writer
+
+
+def _stream_output(reader: IO[bytes], transcript: Path | None, redact: Callable[[str], str]) -> str:
+    """Read stdout lines from *reader*, redact each before appending to *transcript*, and return
+    the redacted stream."""
+    chunks: list[str] = []
+    with (
+        reader,
+        transcript.open("w", encoding="utf-8") if transcript is not None else nullcontext() as file,
+    ):
+        for raw_line in reader:
+            redacted = scrub_json_line(raw_line.decode(errors="replace"), redact)
+            chunks.append(redacted)
+            if file is not None:
+                file.write(redacted)
+                file.flush()
+    return "".join(chunks)
 
 
 def signed_in_clients(state_dir: Path) -> tuple[CodingClient, ...]:
