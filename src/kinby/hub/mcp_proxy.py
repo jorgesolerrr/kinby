@@ -23,6 +23,9 @@ from kinby.hub.relay import forwarded_headers
 
 #: How long a route token lets an instance call its server. A turn that outlives it asks again.
 ROUTE_TOKEN_TIME = timedelta(minutes=15)
+#: The largest request the hub carries. A tool call may hold a whole document or file, well over
+#: the hub's own request limit, and the hub keeps the body to send it again after a renewal.
+BODY_BYTES = 64 * 1024 * 1024
 #: How long the hub waits to reach a server. A stream it opened may then run for as long.
 CONNECT_SECONDS = 30
 
@@ -83,7 +86,7 @@ async def proxied(request: web.Request, upstream: McpUpstream) -> web.StreamResp
     """Carry *request* to *upstream* and stream its answer back. A server that refuses the
     sign-in's access token is asked once more with the one the hub renews; one whose sign-in
     turned pending answers 401."""
-    body = await request.read()
+    body = await _body(request)
     headers = forwarded_headers(request.headers)
     headers.popall("Authorization", None)
     headers.update(upstream.headers)
@@ -108,6 +111,15 @@ async def proxied(request: web.Request, upstream: McpUpstream) -> web.StreamResp
                 await response.write(chunk)
             await response.write_eof()
             return response
+
+
+async def _body(request: web.Request) -> bytes:
+    body = bytearray()
+    async for chunk in request.content.iter_any():
+        body += chunk
+        if len(body) > BODY_BYTES:
+            raise web.HTTPRequestEntityTooLarge(max_size=BODY_BYTES, actual_size=len(body))
+    return bytes(body)
 
 
 async def _sent(

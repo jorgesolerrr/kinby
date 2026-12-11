@@ -128,13 +128,16 @@ def needed_variables(entry: McpServerEntry) -> set[str]:
 
 
 def hub_only_variables(entries: Iterable[McpServerEntry]) -> set[str]:
-    """The variables the remote servers among *entries* name and no local one does. The hub
-    fills them as it carries the remote servers' calls, so the instance never needs them."""
+    """The variables the remote servers among *entries* name, in their URL, headers or OAuth
+    client secret, and no local one does. The hub fills them as it carries the remote servers'
+    calls or runs their sign-ins, so the instance never needs them."""
     remote: set[str] = set()
     local: set[str] = set()
     for entry in entries:
         named = remote if isinstance(entry, McpHttpEntry) else local
         named.update(match[1] for match in _named(entry))
+        if isinstance(entry, McpHttpEntry) and entry.oauth and entry.oauth.client_secret:
+            remote.update(match[1] for match in _VARIABLE.finditer(entry.oauth.client_secret))
     return remote - local
 
 

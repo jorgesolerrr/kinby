@@ -29,6 +29,7 @@ from kinby.contracts import (
 from kinby.core.errors import McpSignInUnreachable
 from kinby.hub import Hub, mcp_sign_in_flow
 from kinby.instance import Serve
+from kinby.instance.layout import MANIFEST_NAME
 from tests.mcp_oauth_server import OAuthMcpServer
 from tests.test_hub import (
     FakeControl,
@@ -267,6 +268,22 @@ def test_a_servers_headers_are_filled_from_the_secrets_the_hub_holds(tmp_path, e
     assert (seen["authorization"], seen["x-cockpit-agent"]) == ("Bearer s3", "kinby")
 
 
+def test_a_call_larger_than_a_mebibyte_reaches_the_server(tmp_path, echo_port: int):
+    text = "x" * (2 * 1024 * 1024)
+
+    async def scenario() -> str:
+        hub, port = proxying_hub(tmp_path)
+        client = hub_client(hub)
+        created = await _started(client, hub, "alice", ECHO_PORT=str(echo_port), ECHO_TOKEN="s3")
+        _echo(hub)
+        await _pick(client, created.instance_id, McpServerChoice(name="echo"))
+        async with served(hub, port=port) as address:
+            proxy, token = routed(await route(hub, address, created.instance_id, "echo"))
+            return await called(proxy, token, "look", text=text)
+
+    assert asyncio.run(scenario()) == f"looked: {text}"
+
+
 def test_the_route_to_a_server_whose_variable_the_hub_lacks_names_it(tmp_path):
     async def scenario() -> dict[str, object]:
         hub, port = proxying_hub(tmp_path)
@@ -291,9 +308,32 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
         hub = hub_at(tmp_path / "hub", runtime=runtime, control=FakeControl())
         client = hub_client(hub)
         created = await _started(
-            client, hub, "alice", ECHO_PORT="1", ECHO_TOKEN="remote", LOCAL_KEY="local"
+            client,
+            hub,
+            "alice",
+            ECHO_PORT="1",
+            ECHO_TOKEN="remote",
+            LOCAL_KEY="local",
+            COCKPIT_SECRET="client",
+            ANTHROPIC_API_KEY="recap",
+        )
+        manifest = hub.instances_directory / str(created.instance_id) / MANIFEST_NAME
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8").replace(
+                "[models]\n", '[models]\nrecap = "anthropic:claude-haiku-4-5"\n'
+            ),
+            encoding="utf-8",
         )
         _echo(hub)
+        _library_server(
+            hub,
+            "cockpit",
+            {
+                "url": "http://127.0.0.1:1/mcp",
+                "headers": {"X-Recap-Key": "${ANTHROPIC_API_KEY}"},
+                "oauth": {"clientId": "kinby", "clientSecret": "${COCKPIT_SECRET}"},
+            },
+        )
         _library_server(
             hub,
             "local",
@@ -308,6 +348,7 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
             created.instance_id,
             McpServerChoice(name="echo"),
             McpServerChoice(name="local"),
+            McpServerChoice(name="cockpit"),
         )
         accepted = await client.call(
             INSTANCE_RECREATE, InstanceRecreateCommand(instance_id=created.instance_id)
@@ -319,7 +360,9 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
     environment = asyncio.run(scenario())
 
     assert "ECHO_TOKEN" not in environment
+    assert "COCKPIT_SECRET" not in environment
     assert (environment["ECHO_PORT"], environment["LOCAL_KEY"]) == ("1", "local")
+    assert environment["ANTHROPIC_API_KEY"] == "recap"
 
 
 def test_a_renewal_that_cannot_reach_the_server_answers_502_and_tells_the_instance_no_secret(

@@ -1784,11 +1784,16 @@ class Hub:
     def _container_environment(self, record: ManagedInstance) -> dict[str, str]:
         """The instance's secrets its container holds: all but those only its remote MCP servers
         name, which the hub fills as it carries their calls (ADR 0139). One the instance itself
-        reads stays."""
+        reads stays: its instance code's, its models' keys and its search key."""
         manifest = self._manifest(record)
         read = set(self._code_secrets(record))
         if manifest is not None:
-            read.add(api_key_variable(manifest.models.main))
+            models = manifest.models
+            read.update(
+                api_key_variable(model)
+                for model in (models.main, models.recap, models.embed)
+                if model
+            )
             read.add(manifest.tools.search_key or "")
         hub_only = (
             hub_only_variables(pick.server.entry for pick in self._mcp_picks(record).values())
