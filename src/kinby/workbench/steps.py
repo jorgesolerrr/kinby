@@ -214,7 +214,7 @@ class WorkbenchSteps:
             text = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
         except OSError as exc:
             raise WorkspaceReadFailed(f'"{command.path}" cannot be read: {exc.strerror}') from exc
-        return WorkbenchFileReadResult(text=self._secrets.scrub(text[:OUTPUT_CAP]))
+        return WorkbenchFileReadResult(text=self._secrets.scrub(text)[:OUTPUT_CAP])
 
     async def list_directory(
         self, command: WorkbenchDirectoryListCommand
@@ -244,11 +244,12 @@ class WorkbenchSteps:
                 cwd=self._workspace,
                 timeout_seconds=_READ_SECONDS,
                 label="The command",
+                redact=self._secrets.scrub,
                 env=_READ_ENVIRONMENT,
             )
         except TimeoutError as exc:
             raise WorkspaceReadFailed(str(exc)) from exc
-        return WorkbenchCommandRunResult(output=self._secrets.scrub(output))
+        return WorkbenchCommandRunResult(output=output)
 
     def _inside(self, path: str) -> Path:
         try:
@@ -343,7 +344,7 @@ class WorkbenchSteps:
                 commands = [entry for entry in run if isinstance(entry, str)]
                 if len(commands) < len(run):
                     return step_failed("A workbench reads no list of repository commands itself.")
-                result = await run_commands(commands, timeout, folder)
+                result = await run_commands(commands, timeout, folder, self._secrets.scrub)
             case ClientStepRun() as step:
                 result = await self._agent(step, command, folder)
             case AgentStepRun(model=model, prompt=prompt, answered=answered):
@@ -410,6 +411,7 @@ class WorkbenchSteps:
             model=step.model,
             effort=step.effort,
             transcript=transcript,
+            redact=self._secrets.scrub,
         )
         reported = ran.reported
         usage = StepUsage(delegated_run=reported) if reported is not None else None

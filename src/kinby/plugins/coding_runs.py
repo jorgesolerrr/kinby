@@ -69,6 +69,7 @@ async def delegate_to_coding_client(
         timeout_seconds=CLIENT_TIMEOUT_SECONDS,
         model=None,
         effort=None,
+        redact=context.redact,
     )
     ending = _ending(ran)
     returned: dict[str, JsonValue] = {

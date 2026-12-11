@@ -90,14 +90,25 @@ def container_secrets(
     for name, value in environment.items():
         if SECRET_NAME.search(name):
             secrets.register(value)
+            # A token such as agy's is a JSON document, whose own secrets also show alone.
+            for token in _tokens(_parsed(value)):
+                secrets.register(token)
     for path in credential_files(state_dir).values():
         try:
-            credentials = json.loads(path.read_text(encoding="utf-8"))
-        except OSError, ValueError:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
             continue
-        for token in _tokens(credentials):
+        for token in _tokens(_parsed(text)):
             secrets.register(token)
     return secrets
+
+
+def _parsed(text: str) -> JsonValue:
+    """*text* as JSON, or None when it is none."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
 
 
 def _tokens(credentials: JsonValue) -> list[str]:

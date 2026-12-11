@@ -1052,6 +1052,7 @@ class LangGraphRunner:
                                 notification_reporter=emit,
                                 view_reporter=emit,
                                 browser=self._browser,
+                                redact=self._secrets.scrub,
                             ),
                             user_message=user_message(wake, turn.uploads),
                             budgets=budgets,
@@ -1354,19 +1355,21 @@ class LangGraphRunner:
                     run_reporter=_run_reporter(emit),
                     recall_reporter=_recall_reporter(emit),
                     view_reporter=emit,
+                    redact=self._secrets.scrub,
                 )
-                output = await code_step.ainvoke_raw(arguments, context)
+                raw = await code_step.ainvoke_raw(arguments, context)
+                output = None if raw is None else self._secrets.scrub(raw)
         except Exception as exc:
             failure = (
                 BudgetExceeded("seconds", budgets.seconds)
                 if timeout.expired() and budgets.seconds is not None
-                else CodeStepFailed(exception_message(exc))
+                else CodeStepFailed(self._secrets.scrub(exception_message(exc)))
             )
             await emit(
                 ToolResult(
                     call_id=call.call_id,
                     name=call.name,
-                    output=self._secrets.scrub(str(failure)),
+                    output=str(failure),
                     error=True,
                     duration_ms=_elapsed_ms(started_at),
                 )
@@ -1376,7 +1379,7 @@ class LangGraphRunner:
             ToolResult(
                 call_id=call.call_id,
                 name=call.name,
-                output=self._secrets.scrub(str(output)),
+                output=str(output),
                 error=False,
                 duration_ms=_elapsed_ms(started_at),
             )

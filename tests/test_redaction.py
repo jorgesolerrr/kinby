@@ -20,10 +20,15 @@ from kinby.contracts import (
     StepEnding,
     ToolResult,
     TurnCompleted,
+    TurnFailed,
+    WorkbenchCommandRunCommand,
+    WorkbenchFileReadCommand,
 )
 from kinby.core.redaction import REDACTED, RedactingFormatter, SecretRegistry, container_secrets
+from kinby.plugins.defaults.shell import OUTPUT_CAP
 from tests.test_hub_factories import write_factory
-from tests.test_routines import signal_runtime
+from tests.test_routines import RoutineModel, fire, routine_file, signal_runtime
+from tests.test_routines import instance_at as routine_instance_at
 from tests.test_saved_outputs import (
     Call,
     StepModel,
@@ -391,3 +396,126 @@ def test_a_coding_clients_transcript_stderr_and_summary_are_kept_and_read_redact
     assert isinstance(page, FactoryRunTranscript)
     assert token not in json.dumps(page.events)
     assert f"saw {REDACTED}" in json.dumps(page.events)
+
+
+def test_a_json_variable_named_like_a_secret_seeds_the_secrets_it_holds_too(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "ANTIGRAVITY_OAUTH_TOKEN",
+        json.dumps({"refresh_token": "agy-refresh-0123456789", "expiry": "2026-12-11T00:00:00Z"}),
+    )
+
+    secrets = container_secrets(tmp_path)
+
+    assert secrets.scrub("agy-refresh-0123456789 2026-12-11T00:00:00Z") == (
+        f"{REDACTED} 2026-12-11T00:00:00Z"
+    )
+
+
+ROUTINE_STEP = '''import os
+
+from kinby.plugins import tool
+
+
+@tool(write=False)
+def fetch() -> str:
+    """Fetch news."""
+    if os.environ.get("FETCH_FAILS"):
+        raise RuntimeError("feed refused " + os.environ["ACME_API_KEY"])
+    return "news for " + os.environ["ACME_API_KEY"]
+'''
+
+
+def test_a_routine_code_steps_output_reaches_the_model_redacted(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACME_API_KEY", SECRET)
+    instance = routine_instance_at(tmp_path)
+    path = routine_file(instance, "description: News")
+    (path.parent / "run.py").write_text(ROUTINE_STEP)
+    model = RoutineModel()
+
+    events = asyncio.run(fire(instance, model))
+
+    assert isinstance(events[-1].payload, TurnCompleted)
+    [messages] = model.messages
+    assert f"news for {REDACTED}" in str(messages[-1].content)
+    assert SECRET not in str(messages[-1].content)
+
+
+def test_a_routine_code_steps_failure_reaches_the_transcript_redacted(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACME_API_KEY", SECRET)
+    monkeypatch.setenv("FETCH_FAILS", "1")
+    instance = routine_instance_at(tmp_path)
+    path = routine_file(instance, "description: News")
+    (path.parent / "run.py").write_text(ROUTINE_STEP)
+
+    events = asyncio.run(fire(instance, RoutineModel()))
+
+    failed = events[-1].payload
+    assert isinstance(failed, TurnFailed)
+    assert f"feed refused {REDACTED}" in failed.message
+    assert SECRET not in failed.message
+
+
+#: Puts the secret across a cut that keeps the start: its first five characters before the cut.
+ACROSS_THE_CAP = "x" * (OUTPUT_CAP - 5) + SECRET
+
+
+def test_a_secret_across_the_cap_of_a_bash_output_reads_redacted_whole(tmp_path, monkeypatch):
+    instance = _leaky_instance(tmp_path, monkeypatch)
+    (instance.manifest.workspace.path / "big.txt").write_text(ACROSS_THE_CAP)
+    read: Call = ("bash", {"command": "cat big.txt"})
+
+    [result] = _turn(instance, StepModel(read))
+
+    assert result.output.startswith("x" * (OUTPUT_CAP - 5) + REDACTED[:5])
+
+
+def test_a_secret_across_the_cap_of_a_workbench_read_reads_redacted_whole(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACME_API_KEY", SECRET)
+    workbench = _workbench(tmp_path, None)
+    (tmp_path / "workbench" / "workspace" / "big.txt").write_text(ACROSS_THE_CAP)
+    workbench_id = uuid4()
+
+    read = asyncio.run(
+        workbench.read_file(WorkbenchFileReadCommand(workbench_id=workbench_id, path="big.txt"))
+    )
+    ran = asyncio.run(
+        workbench.run_command(
+            WorkbenchCommandRunCommand(workbench_id=workbench_id, command="cat big.txt")
+        )
+    )
+
+    cut = "x" * (OUTPUT_CAP - 5) + REDACTED[:5]
+    assert (read.text, ran.output) == (cut, cut)
+
+
+#: Puts the secret across a cut that keeps the end: all but its first five characters after it.
+ACROSS_THE_TAIL = SECRET + "x" * (2_000 - len(SECRET) + 5)
+
+
+def test_a_secret_across_the_start_of_a_command_steps_output_tail_reads_redacted_whole(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ACME_API_KEY", SECRET)
+    workbench = _workbench(tmp_path, None)
+    (tmp_path / "out.txt").write_text(ACROSS_THE_TAIL)
+    step = CommandStepRun(run=[f"sh -c 'cat {tmp_path / 'out.txt'}; exit 3'"])
+
+    result = asyncio.run(workbench.run(_command(uuid4(), step, PLAIN)))
+
+    assert result.summary.endswith("\n" + REDACTED + "x" * (2_000 - len(SECRET) + 5))
+
+
+def test_a_secret_across_the_start_of_a_coding_clients_error_tail_reads_redacted_whole(
+    tmp_path, monkeypatch
+):
+    token = "claude-access-0123456789"
+    credentials = tmp_path / "workbench" / ".state" / "claude" / ".credentials.json"
+    credentials.parent.mkdir(parents=True)
+    credentials.write_text(json.dumps({"claudeAiOauth": {"accessToken": token}}))
+    errors = token + "x" * (2_000 - len(token) + 5)
+    stub_client(tmp_path, monkeypatch, "claude", f"sys.stderr.write({errors!r})\nsys.exit(1)\n")
+    workbench = _workbench(tmp_path, None)
+
+    result = asyncio.run(workbench.run(_command(uuid4(), IMPLEMENT, PLAIN)))
+
+    assert result.summary.endswith("\n" + REDACTED + "x" * (2_000 - len(token) + 5))
