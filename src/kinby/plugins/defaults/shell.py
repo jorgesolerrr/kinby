@@ -119,9 +119,29 @@ def _render_output(stdout: _Stream, stderr: _Stream, redact: Callable[[str], str
 
 
 def _redact_stream(stream: _Stream, redact: Callable[[str], str]) -> str:
-    text = redact(stream.data.decode(errors="replace"))
-    # Drop the margin on a stream cut at the byte cap, so no secret halved by the cut leaks.
-    return text[:-_REDACTION_MARGIN] if stream.truncated else text
+    raw = stream.data
+    if not stream.truncated or len(raw) <= OUTPUT_CAP:
+        return redact(raw.decode(errors="replace"))
+    cut = _utf8_boundary(raw, OUTPUT_CAP)
+    full = redact(raw.decode(errors="replace"))
+    keep = redact(raw[:cut].decode(errors="replace"))
+    if full.startswith(keep):
+        return keep
+    # A secret straddled *cut*: stop where the full redaction diverges from the safe prefix.
+    diff = next(
+        (i for i, (a, b) in enumerate(zip(keep, full, strict=False)) if a != b),
+        min(len(keep), len(full)),
+    )
+    return full[:diff]
+
+
+def _utf8_boundary(data: bytes | bytearray, limit: int) -> int:
+    """Largest index <= *limit* that does not split a UTF-8 code point."""
+    cut = limit
+    floor = max(0, limit - 3)
+    while cut > floor and (data[cut] & 0xC0) == 0x80:
+        cut -= 1
+    return cut
 
 
 def _capped(text: str) -> str:

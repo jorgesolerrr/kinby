@@ -103,17 +103,26 @@ def container_secrets(
 
 
 def scrub_json_line(line: str, redact: Callable[[str], str]) -> str:
-    """Redact one JSONL line while preserving valid JSON if a secret matches a number."""
+    """Redact one JSONL line while preserving valid JSON when a secret matches non-string JSON."""
     ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
     body = line[: -len(ending)] if ending else line
     scrubbed = redact(body)
     if scrubbed == body:
         return line
     try:
+        json.loads(scrubbed)
+    except json.JSONDecodeError:
+        pass
+    else:
+        return scrubbed + ending
+    try:
         parsed: JsonValue = json.loads(body)
     except json.JSONDecodeError:
         return scrubbed + ending
-    return json.dumps(_scrub_json(parsed, redact), ensure_ascii=False) + ending
+    scrubbed_value = _scrub_json(parsed, redact)
+    if scrubbed_value == parsed:
+        return scrubbed + ending
+    return json.dumps(scrubbed_value, ensure_ascii=False) + ending
 
 
 def _forms(secret: str) -> set[str]:
@@ -142,9 +151,29 @@ def _scrub_json(value: JsonValue, redact: Callable[[str], str]) -> JsonValue:
             scrubbed = redact(rendered)
             return scrubbed if scrubbed != rendered else value
         case list():
-            return [_scrub_json(item, redact) for item in value]
+            if any(redact(form) == REDACTED for form in _json_forms(value)):
+                return REDACTED
+            scrubbed_list = [_scrub_json(item, redact) for item in value]
+            if any(redact(form) != form for form in _json_forms(scrubbed_list)):
+                return REDACTED
+            return scrubbed_list
         case dict():
-            return {redact(key): _scrub_json(item, redact) for key, item in value.items()}
+            if any(redact(form) == REDACTED for form in _json_forms(value)):
+                return REDACTED
+            scrubbed_dict = {redact(key): _scrub_json(item, redact) for key, item in value.items()}
+            if any(redact(form) != form for form in _json_forms(scrubbed_dict)):
+                return REDACTED
+            return scrubbed_dict
+
+
+def _json_forms(value: JsonValue) -> set[str]:
+    compact = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    spaced = json.dumps(value, ensure_ascii=False)
+    forms = {compact, spaced}
+    if not compact.isascii():
+        forms.add(json.dumps(value, separators=(",", ":")))
+        forms.add(json.dumps(value))
+    return forms
 
 
 def _parsed(text: str) -> JsonValue:
