@@ -1325,6 +1325,25 @@ def test_needs_human_reports_a_push_that_failed_in_its_comment(tmp_path, monkeyp
     asyncio.run(scenario())
 
 
+def test_needs_human_reports_git_stderr_when_protected_path_check_fails(tmp_path, monkeypatch):
+    bench = coder_at(tmp_path)
+    github = FakeGitHub(tmp_path / "github", monkeypatch)
+    answer_blocked_behind(github)
+    dispatcher = bench.steps
+    missing_commit = "deadbeef" * 5
+
+    async def scenario() -> None:
+        broken = {**BRANCH, "base_commit": missing_commit}
+        result = await reported(dispatcher, origin("implement"), "Checks failed.", broken)
+
+        assert result.ending is StepEnding.CLEAN, result.summary
+        [stopped] = stop_comments(github)
+        assert f"\n\nPushing `{BRANCH['branch']}` failed: git log exited with code" in stopped
+        assert missing_commit in stopped.split("exited with code", 1)[1]
+
+    asyncio.run(scenario())
+
+
 def test_each_stop_of_a_run_comments_its_step_cause_run_id_retry_and_the_issues_blocked_behind(
     tmp_path, monkeypatch
 ):
@@ -1738,6 +1757,38 @@ def test_the_implement_hook_stops_a_branch_that_commits_a_link_to_a_protected_pa
 
         assert result.ending is StepEnding.NEEDS_HUMAN, result.summary
         assert result.summary.endswith(stopped_for(link))
+
+    asyncio.run(scenario())
+
+
+def test_the_implement_hook_stops_multi_hop_and_linked_protected_root_changes(tmp_path):
+    bench = coder_at(tmp_path)
+    workspace = bench.workspace
+    commit_link(workspace, ".claude", "agent-config")
+    git(workspace, "push", "origin", "main")
+    worktree = cut(bench)
+    commit_link(worktree, "gh", ".github")
+    commit_link(worktree, "ci", "gh/workflows")
+    commit_paths(worktree, "agent-config/settings.json")
+    # Unlink every symlink in the checkout; resolution still follows the branch's committed tree.
+    for name in (".claude", "gh", "ci"):
+        (worktree / name).unlink()
+    dispatcher = bench.steps
+
+    async def scenario() -> None:
+        result = await run_in(
+            dispatcher,
+            StepRunCommand(
+                step=CommandStepRun(run=["true"]),
+                hook="check_implementation",
+                origin=origin("implement"),
+                work_item={"issue": 7},
+                results=BRANCH,
+            ),
+        )
+
+        assert result.ending is StepEnding.NEEDS_HUMAN, result.summary
+        assert result.summary.endswith(stopped_for("agent-config/settings.json", "ci"))
 
     asyncio.run(scenario())
 

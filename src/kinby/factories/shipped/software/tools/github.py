@@ -14,7 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from kinby.core.protected_paths import changed_protected_paths
+from kinby.core.protected_paths import ProtectedPathsError, changed_protected_paths
 from kinby.factories.file import FAILURE
 from kinby.plugins.hooks import HookResult
 from kinby.plugins.tools import tool
@@ -393,7 +393,7 @@ def report_needs_human(
                 )
             elif _ahead(workspace, branch, past):
                 _push(workspace, branch)
-        except (CommandFailed, LostBase, subprocess.CalledProcessError) as failed:
+        except (CommandFailed, LostBase, ProtectedPathsError) as failed:
             body.append(f"Pushing `{branch}` failed: {failed}")
     if blocked := _blocked_behind(workspace, issue):
         body.append(
