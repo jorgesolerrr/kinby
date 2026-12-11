@@ -193,6 +193,15 @@ def test_a_credential_file_that_is_no_json_seeds_nothing_and_fails_nothing(tmp_p
     assert container_secrets(tmp_path).scrub("{not json") == "{not json"
 
 
+def test_a_credential_file_that_is_no_utf8_seeds_nothing_and_fails_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACME_API_KEY", SECRET)
+    path = tmp_path / "claude" / ".credentials.json"
+    path.parent.mkdir()
+    path.write_bytes(b'{"accessToken": "\xff\xfe broken"}')
+
+    assert container_secrets(tmp_path).scrub(SECRET) == REDACTED
+
+
 def test_a_log_record_reads_redacted_in_its_message_its_arguments_and_its_traceback():
     secrets = _registry(SECRET)
     stream = _Stream()

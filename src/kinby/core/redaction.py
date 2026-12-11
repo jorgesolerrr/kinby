@@ -96,7 +96,7 @@ def container_secrets(
     for path in credential_files(state_dir).values():
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError:
+        except OSError, UnicodeDecodeError:
             continue
         for token in _tokens(_parsed(text)):
             secrets.register(token)
