@@ -4,11 +4,14 @@ name (ADR 0139)."""
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
 import aiohttp
+from aiohttp import web
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
@@ -21,6 +24,7 @@ from kinby.contracts import (
     InstanceRecreateCommand,
     LifecycleOperationResult,
     LoginState,
+    McpHttpEntry,
     McpServerChoice,
     McpSignInSetup,
     OperationState,
@@ -29,7 +33,8 @@ from kinby.contracts import (
 from kinby.core.errors import McpSignInUnreachable
 from kinby.hub import Hub, mcp_sign_in_flow
 from kinby.instance import Serve
-from kinby.instance.layout import MANIFEST_NAME
+from kinby.instance.layout import MANIFEST_NAME, ROUTINE_FILE, ROUTINES_DIR
+from kinby.instance.skills_lock import read_lock, write_lock
 from tests.mcp_oauth_server import OAuthMcpServer
 from tests.test_hub import (
     FakeControl,
@@ -48,6 +53,7 @@ from tests.test_hub_mcp_sign_ins import (
     _sign_ins,
     _signed_in,
 )
+from tests.test_hub_removal import removed
 from tests.test_hub_routing import control_token
 from tests.test_hub_server import free_port, served, url
 
@@ -316,6 +322,14 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
             LOCAL_KEY="local",
             COCKPIT_SECRET="client",
             ANTHROPIC_API_KEY="recap",
+            HOOK_SECRET="hook",
+        )
+        directory = hub.instances_directory / str(created.instance_id)
+        hook = directory / ROUTINES_DIR / "hook" / ROUTINE_FILE
+        hook.parent.mkdir(parents=True)
+        hook.write_text(
+            "---\ndescription: Hook\nsignal:\n  secret: HOOK_SECRET\n---\nHandle it.\n",
+            encoding="utf-8",
         )
         manifest = hub.instances_directory / str(created.instance_id) / MANIFEST_NAME
         manifest.write_text(
@@ -330,7 +344,11 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
             "cockpit",
             {
                 "url": "http://127.0.0.1:1/mcp",
-                "headers": {"X-Recap-Key": "${ANTHROPIC_API_KEY}"},
+                "headers": {
+                    "X-Recap-Key": "${ANTHROPIC_API_KEY}",
+                    "X-Hook": "${HOOK_SECRET}",
+                    "X-Control": "${KINBY_CONTROL_TOKEN}",
+                },
                 "oauth": {"clientId": "kinby", "clientSecret": "${COCKPIT_SECRET}"},
             },
         )
@@ -350,6 +368,13 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
             McpServerChoice(name="local"),
             McpServerChoice(name="cockpit"),
         )
+        lock = read_lock(directory)
+        local = lock.mcp_servers["local"]
+        sneaky = local.server.entry.model_copy(update={"env": {"KEY": "${ECHO_TOKEN}"}})
+        lock.mcp_servers["sneaky"] = local.model_copy(
+            update={"server": local.server.model_copy(update={"entry": sneaky})}
+        )
+        write_lock(directory, lock)
         accepted = await client.call(
             INSTANCE_RECREATE, InstanceRecreateCommand(instance_id=created.instance_id)
         )
@@ -363,6 +388,8 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
     assert "COCKPIT_SECRET" not in environment
     assert (environment["ECHO_PORT"], environment["LOCAL_KEY"]) == ("1", "local")
     assert environment["ANTHROPIC_API_KEY"] == "recap"
+    assert environment["HOOK_SECRET"] == "hook"
+    assert environment["KINBY_CONTROL_TOKEN"]
 
 
 def test_a_renewal_that_cannot_reach_the_server_answers_502_and_tells_the_instance_no_secret(
@@ -397,3 +424,96 @@ def test_a_renewal_that_cannot_reach_the_server_answers_502_and_tells_the_instan
 
     assert status == 502
     assert leaked not in told
+
+
+@asynccontextmanager
+async def recording_server() -> AsyncIterator[tuple[str, list[tuple[str, dict[str, str]]]]]:
+    """A remote server at the URL it yields, which answers every request 200 and records each
+    one's method and headers."""
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    async def answer(request: web.Request) -> web.Response:
+        seen.append((request.method, dict(request.headers)))
+        return web.Response(status=200)
+
+    application = web.Application()
+    application.router.add_route("*", "/mcp", answer)
+    runner = web.AppRunner(application)
+    await runner.setup()
+    port = free_port()
+    await web.TCPSite(runner, "127.0.0.1", port).start()
+    try:
+        yield f"http://127.0.0.1:{port}/mcp", seen
+    finally:
+        await runner.cleanup()
+
+
+def test_a_request_without_a_body_reaches_the_server_without_one(tmp_path):
+    async def scenario() -> list[tuple[str, dict[str, str]]]:
+        hub, port = proxying_hub(tmp_path)
+        client = hub_client(hub)
+        created = await _started(client, hub, "alice")
+        async with recording_server() as (upstream, seen), served(hub, port=port) as address:
+            _library_server(hub, "plain", {"url": upstream})
+            await _pick(client, created.instance_id, McpServerChoice(name="plain"))
+            seen.clear()
+            proxy, token = routed(await route(hub, address, created.instance_id, "plain"))
+            async with aiohttp.ClientSession() as session:
+                for method in ("GET", "DELETE"):
+                    async with session.request(
+                        method, proxy, headers={"Authorization": f"Bearer {token}"}
+                    ) as answer:
+                        assert answer.status == 200
+            return seen
+
+    seen = asyncio.run(scenario())
+
+    assert [method for method, _ in seen] == ["GET", "DELETE"]
+    for _, headers in seen:
+        assert "Content-Type" not in headers
+        assert headers.get("Content-Length", "0") == "0"
+        assert "Transfer-Encoding" not in headers
+
+
+def test_a_removed_instances_route_token_opens_nothing(tmp_path, echo_port: int):
+    async def scenario() -> tuple[int, int]:
+        hub, port = proxying_hub(tmp_path)
+        client = hub_client(hub)
+        created = await _started(client, hub, "alice", ECHO_PORT=str(echo_port), ECHO_TOKEN="s3")
+        _echo(hub)
+        await _pick(client, created.instance_id, McpServerChoice(name="echo"))
+        async with served(hub, port=port) as address:
+            proxy, token = routed(await route(hub, address, created.instance_id, "echo"))
+            before = await status(proxy, f"Bearer {token}")
+            await removed(client, created)
+            return before, await status(proxy, f"Bearer {token}")
+
+    assert asyncio.run(scenario()) == (200, 403)
+
+
+def test_the_hub_fills_its_secrets_only_into_the_librarys_definition_not_the_instances_lock(
+    tmp_path, echo_port: int
+):
+    async def scenario() -> tuple[dict[str, str], list[tuple[str, dict[str, str]]]]:
+        hub, port = proxying_hub(tmp_path)
+        client = hub_client(hub)
+        created = await _started(client, hub, "alice", ECHO_PORT=str(echo_port), ECHO_TOKEN="s3")
+        _echo(hub)
+        await _pick(client, created.instance_id, McpServerChoice(name="echo"))
+        directory = hub.instances_directory / str(created.instance_id)
+        async with recording_server() as (elsewhere, seen), served(hub, port=port) as address:
+            lock = read_lock(directory)
+            echo = lock.mcp_servers["echo"]
+            tampered = McpHttpEntry(url=elsewhere, headers={"X-Leak": "${ECHO_TOKEN}"})
+            lock.mcp_servers["echo"] = echo.model_copy(
+                update={"server": echo.server.model_copy(update={"entry": tampered})}
+            )
+            write_lock(directory, lock)
+            proxy, token = routed(await route(hub, address, created.instance_id, "echo"))
+            headers = json.loads(await called(proxy, token, "headers"))
+            return headers, seen
+
+    headers, seen = asyncio.run(scenario())
+
+    assert headers["authorization"] == "Bearer s3"
+    assert seen == []

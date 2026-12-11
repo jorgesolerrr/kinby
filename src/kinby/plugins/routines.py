@@ -148,7 +148,7 @@ def load_routines(
     policy = load_permissions(instance) if policy is None else policy
     routines: list[Routine] = []
     warnings: list[Warning] = []
-    for path in _routine_paths(instance):
+    for path in _routine_paths(instance.path):
         try:
             routines.append(load_routine_file(path, policy, instance))
         except Exception as exc:
@@ -159,7 +159,7 @@ def load_routines(
 
 def load_routine(instance: Instance, name: RoutineName) -> Routine | None:
     path = next(
-        (path for path in _routine_paths(instance) if path.parent.name == name),
+        (path for path in _routine_paths(instance.path) if path.parent.name == name),
         None,
     )
     if path is None:
@@ -167,8 +167,23 @@ def load_routine(instance: Instance, name: RoutineName) -> Routine | None:
     return load_routine_file(path, load_permissions(instance), instance)
 
 
-def _routine_paths(instance: Instance) -> tuple[Path, ...]:
-    return tuple(sorted((instance.path / ROUTINES_DIR).glob(f"*/{ROUTINE_FILE}")))
+def signal_secrets(instance_path: Path) -> set[str]:
+    """The variables the instance's routines name as their signals' secrets. A routine file that
+    does not parse names none."""
+    named: set[str] = set()
+    for path in _routine_paths(instance_path):
+        try:
+            values, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+            raw = _RawRoutine.model_validate(values)
+        except OSError, ValueError:
+            continue
+        if raw.signal is not None and raw.signal.secret:
+            named.add(raw.signal.secret)
+    return named
+
+
+def _routine_paths(instance_path: Path) -> tuple[Path, ...]:
+    return tuple(sorted((instance_path / ROUTINES_DIR).glob(f"*/{ROUTINE_FILE}")))
 
 
 def _signal_code_step(code_step: SharedCodeStep | Tool | None, instance: Instance) -> Tool | None:

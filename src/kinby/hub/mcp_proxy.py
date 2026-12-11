@@ -152,4 +152,7 @@ async def _request(
     headers: CIMultiDict[str],
     body: bytes,
 ) -> aiohttp.ClientResponse:
-    return await session.request(method, url, headers=headers, data=body, allow_redirects=False)
+    # An empty body sent as bytes would add Content-Type and Content-Length to a GET or DELETE.
+    return await session.request(
+        method, url, headers=headers, data=body or None, allow_redirects=False
+    )

@@ -403,7 +403,7 @@ class Library:
                     name=name,
                     trust_hints=entry.trust_hints,
                     state=PickState.BEHIND
-                    if self._library_server(name) not in (None, entry.server)
+                    if self.mcp_server(name) not in (None, entry.server)
                     else PickState.UP_TO_DATE,
                     sign_in=sign_in_state(entry),
                     states=entry.instance_states,
@@ -438,8 +438,7 @@ class Library:
         new = {
             choice.name: server
             for choice in mcp_servers
-            if choice.name not in locked
-            and (server := self._library_server(choice.name)) is not None
+            if choice.name not in locked and (server := self.mcp_server(choice.name)) is not None
         }
         asked = await _sign_ins(new, secrets)
         if lock_hash(path) != read:
@@ -495,7 +494,7 @@ class Library:
         """
         asked = await _sign_ins(
             {
-                name: self._library_server(name) or entry.server
+                name: self.mcp_server(name) or entry.server
                 for name, entry in read_lock(instance_path).mcp_servers.items()
             },
             secrets,
@@ -521,7 +520,7 @@ class Library:
             lock.skills[name] = LockedSkill.of(held / name, self._origin(name))
             relocked = True
         for name, entry in sorted(lock.mcp_servers.items()):
-            server = self._library_server(name) or entry.server
+            server = self.mcp_server(name) or entry.server
             needs_sign_in = asked.get(name, entry.needs_sign_in)
             if server != entry.server:
                 written.append(name)
@@ -566,7 +565,7 @@ class Library:
                     .model_copy(update={"trust_hints": choice.trust_hints})
                     .with_states(choice.states)
                 )
-            elif (server := self._library_server(choice.name)) is not None:
+            elif (server := self.mcp_server(choice.name)) is not None:
                 servers[choice.name] = LockedMcpServer(
                     server=server,
                     trust_hints=choice.trust_hints,
@@ -578,7 +577,8 @@ class Library:
             raise InvalidConfig({"mcp_servers": " ".join(missing)})
         return servers
 
-    def _library_server(self, name: McpServerName) -> McpServer | None:
+    def mcp_server(self, name: McpServerName) -> McpServer | None:
+        """The library's definition of the MCP server *name*, or None when it holds none."""
         file = self._mcp_servers / f"{name}.json"
         return _STORED_MCP_SERVER.validate_json(file.read_bytes()) if file.is_file() else None
 
