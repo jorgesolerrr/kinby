@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -88,10 +89,12 @@ async def run_turn(
     model_factory: ModelFactory,
     browser: BrowserService | None,
     secrets: SecretRegistry,
+    passed: tuple[str, ...],
 ) -> StepResult:
     """Run the step's turn in *folder* with *model*, its events kept in *state* and appended to
     *transcript*, with the browser tools on *browser* when there is one. Its tools' outputs read
-    redacted of *secrets*. The turn is on a thread
+    redacted of *secrets*, and of the variables named like secrets, its bash gets *passed* alone.
+    The turn is on a thread
     of its own, which no instance holds. An *answered* ask resumes the turn that parked on it,
     from its checkpoint.
 
@@ -99,7 +102,7 @@ async def run_turn(
     attempt asked. What the agent said last is only the summary, the model calls of the attempt
     are what it spent, and it names each view it wrote, however it ends.
     """
-    manifest = _manifest(state, folder, model, browser=browser is not None)
+    manifest = _manifest(state, folder, model, passed, browser=browser is not None)
     instance = Instance(path=state, manifest=manifest, matching_rule="explicit directory")
     state.mkdir(parents=True, exist_ok=True)
     log = EventLog(state)
@@ -239,10 +242,12 @@ def _usage(events: Sequence[Event]) -> TokenTotals:
     )
 
 
-def _manifest(state: Path, folder: Path, model: str, *, browser: bool) -> Manifest:
+def _manifest(
+    state: Path, folder: Path, model: str, passed: tuple[str, ...], *, browser: bool
+) -> Manifest:
     """What an instance's manifest would hold for the turn: its model, the run's folder as its
-    workspace, bash and the file tools, the browser tools when it has a browser, and no budget
-    of its own, which is the line's."""
+    workspace, bash passing the secrets *passed* and the file tools, the browser tools when it
+    has a browser, and no budget of its own, which is the line's."""
     return Manifest(
         id="workbench",
         persona_name=None,
@@ -254,7 +259,7 @@ def _manifest(state: Path, folder: Path, model: str, *, browser: bool) -> Manife
         memory=Memory(recap=RecapPolicy.TRACE_ONLY),
         feedback=Feedback(ask=FeedbackPolicy.OFF),
         compaction=Compaction(trigger=None),
-        tools=_TOOLS,
+        tools=replace(_TOOLS, bash_secrets=passed),
         budgets=Budgets(),
         prices={},
         windows={},

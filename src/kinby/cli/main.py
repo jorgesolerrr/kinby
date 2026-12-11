@@ -109,7 +109,7 @@ from kinby.memory import (
     open_memory,
 )
 from kinby.plugins.core import built_in_states, by_state, core_tools
-from kinby.plugins.hub import HubRefused
+from kinby.plugins.hub import HubRefused, hub_socket
 from kinby.plugins.hub_browser import HubBrowser, lends_a_browser
 from kinby.plugins.hub_memory import (
     OwnerMemoryUnavailable,
@@ -535,7 +535,7 @@ async def _run_instance(
     model_override: str | None = None,
     thread_id: UUID | None = None,
 ) -> int:
-    async with _instance_session(instance, model_override) as client:
+    async with hub_socket(), _instance_session(instance, model_override) as client:
         opened = await _thread_for_session(client, thread_id)
         if isinstance(opened, ErrorEnvelope):
             print(format_error(opened), file=sys.stderr)
@@ -551,39 +551,40 @@ async def _run_instance(
 
 
 async def _serve_instance(instance: Instance) -> int:
-    loop = asyncio.get_running_loop()
-    stopping = asyncio.Event()
-    shutdown_signals = (signal.SIGINT, signal.SIGTERM)
-    for shutdown_signal in shutdown_signals:
-        loop.add_signal_handler(shutdown_signal, stopping.set)
-    runtime = None
-    receiver = None
-    try:
-        runtime = await boot_instance(instance)
-        if instance.manifest.serve is not None:
-            receiver = Receiver(
-                instance.manifest.serve,
-                runtime.scheduler,
-                instance,
-                ContractServer.from_environment(runtime.dispatcher),
-            )
-            address = await receiver.start()
-            print(f"listen: {address.host}:{address.port}", flush=True)
-        client = _contract_client_for(runtime.dispatcher)
-        status = await show_routines(client, sys.stdout, sys.stderr)
-        if status:
-            return status
-        await stopping.wait()
-        return 0
-    finally:
-        # The runtime first: a turn it is finishing may still need an approval response,
-        # and the hub may be waiting on the drain it asked for over the same server.
-        if runtime is not None:
-            await runtime.stop_interrupting_running_routine()
-        if receiver is not None:
-            await receiver.stop()
+    async with hub_socket():
+        loop = asyncio.get_running_loop()
+        stopping = asyncio.Event()
+        shutdown_signals = (signal.SIGINT, signal.SIGTERM)
         for shutdown_signal in shutdown_signals:
-            loop.remove_signal_handler(shutdown_signal)
+            loop.add_signal_handler(shutdown_signal, stopping.set)
+        runtime = None
+        receiver = None
+        try:
+            runtime = await boot_instance(instance)
+            if instance.manifest.serve is not None:
+                receiver = Receiver(
+                    instance.manifest.serve,
+                    runtime.scheduler,
+                    instance,
+                    ContractServer.from_environment(runtime.dispatcher),
+                )
+                address = await receiver.start()
+                print(f"listen: {address.host}:{address.port}", flush=True)
+            client = _contract_client_for(runtime.dispatcher)
+            status = await show_routines(client, sys.stdout, sys.stderr)
+            if status:
+                return status
+            await stopping.wait()
+            return 0
+        finally:
+            # The runtime first: a turn it is finishing may still need an approval response,
+            # and the hub may be waiting on the drain it asked for over the same server.
+            if runtime is not None:
+                await runtime.stop_interrupting_running_routine()
+            if receiver is not None:
+                await receiver.stop()
+            for shutdown_signal in shutdown_signals:
+                loop.remove_signal_handler(shutdown_signal)
 
 
 async def _serve_workbench(
@@ -599,9 +600,10 @@ async def _serve_workbench(
         listen, token, WorkbenchSteps(directory, browser=browser, secrets=secrets)
     )
     try:
-        address = await server.start()
-        print(f"listen: {address.host}:{address.port}", flush=True)
-        await stopping.wait()
+        async with hub_socket():
+            address = await server.start()
+            print(f"listen: {address.host}:{address.port}", flush=True)
+            await stopping.wait()
         return 0
     finally:
         await server.stop()

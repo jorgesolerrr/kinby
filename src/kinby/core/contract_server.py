@@ -16,6 +16,7 @@ from aiohttp import WSMsgType, web
 from kinby.contracts import (
     CLIENT_FRAME_BYTES,
     CONTROL_SCOPES,
+    CONTROL_TOKEN_VARIABLE,
     INSTANCE_SCOPES,
     THREAD_APPROVAL_RESPOND,
     THREAD_TAKEOVER_RESUME,
@@ -41,7 +42,6 @@ from kinby.contracts import (
 )
 from kinby.core.routing import Dispatcher, instance_capabilities
 
-CONTROL_TOKEN_VARIABLE = "KINBY_CONTROL_TOKEN"
 #: Items one subscription may hold for a client that is not reading fast enough.
 SUBSCRIPTION_QUEUE_LIMIT = 1024
 #: Unary calls one connection may hold in each bucket: ordinary, or interrupt and approval.

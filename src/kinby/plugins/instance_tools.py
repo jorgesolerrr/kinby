@@ -3,7 +3,6 @@
 import ast
 import asyncio
 import json
-import os
 import re
 import shutil
 import sys
@@ -288,7 +287,10 @@ def _uv(context: ToolContext, command: str, *arguments: str) -> None:
     code = _code_project(context)
     # Keep the venv where code_run looks for it, even when kinby's own environment points uv
     # elsewhere.
-    env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(code / CODE_VENV_DIR)}
+    env = {
+        **script_environment(context.instance.path),
+        "UV_PROJECT_ENVIRONMENT": str(code / CODE_VENV_DIR),
+    }
     returncode, output = run_capped(
         ("uv", command, "--project", str(code), *arguments),
         cwd=code,

@@ -9,6 +9,7 @@ from pathlib import Path
 from selectors import EVENT_READ, BaseSelector, DefaultSelector
 from time import monotonic
 
+from kinby.instance.code import child_environment
 from kinby.plugins import ToolContext, tool
 
 OUTPUT_CAP = 30_000
@@ -27,6 +28,7 @@ def bash(command: str, context: ToolContext) -> str:
         timeout_seconds=context.instance.manifest.tools.bash_timeout_seconds,
         label="Bash",
         redact=context.redact,
+        env=child_environment(context.instance.manifest.tools.bash_secrets),
     )
     return output
 

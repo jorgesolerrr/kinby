@@ -360,9 +360,22 @@ def test_a_code_steps_values_and_failure_reach_the_hub_redacted(tmp_path, monkey
     assert REDACTED in result.model_dump_json()
 
 
+#: A factory whose commands take the ACME key.
+ACME_FACTORY = """\
+name: tickets
+requires:
+  secrets:
+    - { name: ACME_API_KEY, label: ACME key, description: Deploys., type: text, required: true }
+work_item: { issue: int }
+steps:
+  - { id: deploy, kind: command, run: ["true"] }
+"""
+
+
 def test_a_command_steps_output_reaches_the_hub_redacted(tmp_path, monkeypatch):
     monkeypatch.setenv("ACME_API_KEY", SECRET)
     workbench = _workbench(tmp_path, None)
+    write_factory(tmp_path / "factories" / "tickets", {"factory.yaml": ACME_FACTORY})
     step = CommandStepRun(run=["sh -c 'echo deploying with $ACME_API_KEY; exit 3'"])
 
     result = asyncio.run(workbench.run(_command(uuid4(), step, PLAIN)))

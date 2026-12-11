@@ -11,7 +11,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -38,6 +38,7 @@ from kinby.core.steps import (
     ProcessTimedOut,
     run_subprocess,
 )
+from kinby.instance.code import child_environment
 from kinby.instance.layout import AGY_DIR, CLAUDE_DIR
 
 _AGY_TOKEN_VARIABLE = "ANTIGRAVITY_OAUTH_TOKEN"
@@ -46,13 +47,20 @@ _AGY_DIRS = ("antigravity-cli", "config")
 _AGY_TOKEN = Path("antigravity-cli") / "antigravity-oauth-token"
 #: Held shared by each agy run while it runs, and exclusive to point the links elsewhere.
 _AGY_LOCK = "kinby-agy.lock"
-#: The variables each client never sees: the API keys it bills over its subscription login when
-#: both are set, and agy's token, which agy reads from its own file.
-_WITHHELD = {
-    CodingClient.CLAUDE: frozenset({"ANTHROPIC_API_KEY"}),
-    CodingClient.CODEX: frozenset({"OPENAI_API_KEY", "CODEX_API_KEY"}),
-    CodingClient.AGY: frozenset({"GEMINI_API_KEY", _AGY_TOKEN_VARIABLE}),
-}
+_CLAUDE_TOKEN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
+#: What no client gets, even from a factory that requires it: the keys that would bill an API
+#: over its subscription login, and the clients' subscription tokens, which only Claude gets, its
+#: own. agy finds its token in its file instead.
+_WITHHELD = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "GEMINI_API_KEY",
+        _CLAUDE_TOKEN_VARIABLE,
+        _AGY_TOKEN_VARIABLE,
+    }
+)
 #: How much of a failed client's error output the summary keeps, from the end.
 _ERROR_TAIL = 2_000
 #: Claude's names for its token counts, in the order claude_tokens reads them.
@@ -108,8 +116,11 @@ async def run_coding_client(
     attempt: int | None = None,
     transcript: Path | None = None,
     redact: Callable[[str], str],
+    secrets: Collection[str] = (),
 ) -> CodingRun:
     """Run *client* in *workspace* with *prompt* on its input, continuing *resume* if given.
+    Of the variables named like secrets, it gets *secrets*, but for an API key, and its own
+    subscription token.
 
     A `kinby` command the client runs finds *instance*, wherever the workspace is, and knows the
     step of the run *origin* names and the *attempt* at it, when a step runs the client. The
@@ -137,6 +148,7 @@ async def run_coding_client(
         effort=effort,
         transcript=transcript,
         redact=redact,
+        secrets=secrets,
     )
     ran, errors = await run(resume)
     if (
@@ -168,6 +180,7 @@ async def _run(
     effort: ReasoningEffort | None,
     transcript: Path | None,
     redact: Callable[[str], str],
+    secrets: Collection[str],
 ) -> tuple[CodingRun, str]:
     """One run of *client*, killed at the event loop's *deadline*, and its error output."""
     held = ExitStack()
@@ -189,7 +202,7 @@ async def _run(
         outcome = await run_subprocess(
             _command(client, workspace, resume, model, effort),
             cwd=workspace,
-            env=_environment(client, instance, state_dir, timeout_seconds)
+            env=_environment(client, instance, state_dir, timeout_seconds, secrets)
             | ({} if origin is None else session_environment(origin, attempt)),
             deadline=deadline,
             stdin=stdin,
@@ -240,7 +253,7 @@ def signed_in_clients(state_dir: Path) -> tuple[CodingClient, ...]:
     """
     files = credential_files(state_dir)
     credentials = {
-        CodingClient.CLAUDE: "CLAUDE_CODE_OAUTH_TOKEN" in os.environ
+        CodingClient.CLAUDE: _CLAUDE_TOKEN_VARIABLE in os.environ
         or files[CodingClient.CLAUDE].is_file(),
         CodingClient.CODEX: files[CodingClient.CODEX].is_file(),
         CodingClient.AGY: bool(os.environ.get(_AGY_TOKEN_VARIABLE))
@@ -380,12 +393,16 @@ def _links_to(link: Path, target: Path) -> bool:
 
 
 def _environment(
-    client: CodingClient, instance: Path | None, state_dir: Path, timeout_seconds: int
+    client: CodingClient,
+    instance: Path | None,
+    state_dir: Path,
+    timeout_seconds: int,
+    secrets: Collection[str],
 ) -> dict[str, str]:
-    """A client runs on its subscription login, never on an API key the instance holds."""
-    environment = {
-        name: value for name, value in os.environ.items() if name not in _WITHHELD[client]
-    }
+    """A client runs on its subscription login, never on an API key the instance holds. Of the
+    variables named like secrets, it gets *secrets* and its own token alone."""
+    own = {_CLAUDE_TOKEN_VARIABLE} if client is CodingClient.CLAUDE else set()
+    environment = child_environment({*secrets} - _WITHHELD | own)
     if instance is not None:
         environment["KINBY_INSTANCE"] = str(instance)
     if client is CodingClient.CLAUDE:

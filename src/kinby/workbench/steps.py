@@ -64,7 +64,14 @@ from kinby.core.run_worktrees import (
 from kinby.core.shell_reads import is_shell_read
 from kinby.core.steps import bounded, recorded, run_commands, run_tool, step_failed
 from kinby.factories import SHIPPED_FACTORIES
-from kinby.factories.file import BASE, BRANCH, VERSIONS_DIR
+from kinby.factories.file import (
+    BASE,
+    BRANCH,
+    VERSIONS_DIR,
+    InvalidFactoryFile,
+    read_factory_file,
+)
+from kinby.instance.code import child_environment
 from kinby.instance.layout import SKILLS_DIR, STATE_DIR, TOOLS_DIR, VIEWS_DIR, WORKSPACE_DIR
 from kinby.plugins.defaults.files import workspace_path
 from kinby.plugins.defaults.shell import OUTPUT_CAP, run_capped
@@ -338,15 +345,18 @@ class WorkbenchSteps:
         return RunFolder(branch=branch, base=base)
 
     async def _in_folder(self, command: StepRunCommand, folder: Path) -> StepResult:
+        secrets = await asyncio.to_thread(self._required_secrets, command)
         match command.step:
             case CommandStepRun(run=run, timeout_seconds=timeout):
                 # The hub puts each list of repository commands' commands in its place.
                 commands = [entry for entry in run if isinstance(entry, str)]
                 if len(commands) < len(run):
                     return step_failed("A workbench reads no list of repository commands itself.")
-                result = await run_commands(commands, timeout, folder, self._secrets.scrub)
+                result = await run_commands(
+                    commands, timeout, folder, child_environment(secrets), self._secrets.scrub
+                )
             case ClientStepRun() as step:
-                result = await self._agent(step, command, folder)
+                result = await self._agent(step, command, folder, secrets)
             case AgentStepRun(model=model, prompt=prompt, answered=answered):
                 # LangGraph loads where a workbench runs a kinby turn, so `kinby hub` goes
                 # without it.
@@ -365,6 +375,7 @@ class WorkbenchSteps:
                     self._model_factory or init_chat_model,
                     self._browser,
                     self._secrets,
+                    secrets,
                 )
             case CodeStepRun() as step:
                 result = await self._call(step, command, folder)
@@ -387,7 +398,7 @@ class WorkbenchSteps:
         return run_worktree(self._directory, self._workspace, folder.branch, str(run_id), base)
 
     async def _agent(
-        self, step: ClientStepRun, command: StepRunCommand, folder: Path
+        self, step: ClientStepRun, command: StepRunCommand, folder: Path, secrets: tuple[str, ...]
     ) -> StepResult:
         """Run the agent step's coding client in the run's folder, offering it the factory's skills
         and the workbench's picks, and keep what it streams as the attempt's transcript.
@@ -412,6 +423,7 @@ class WorkbenchSteps:
             effort=step.effort,
             transcript=transcript,
             redact=self._secrets.scrub,
+            secrets=secrets,
         )
         reported = ran.reported
         usage = StepUsage(delegated_run=reported) if reported is not None else None
@@ -489,6 +501,15 @@ class WorkbenchSteps:
             reason = f'Check "{name}" is not one of factory "{factory}"\'s hooks.{unloaded}'
             return step_failed(reason, result)
         return await recorded(found, result, command, folder)
+
+    def _required_secrets(self, command: StepRunCommand) -> tuple[str, ...]:
+        """The secrets the factory of the step requires, the only ones that reach the processes
+        the step starts. A factory file that cannot be read requires none."""
+        try:
+            factory = read_factory_file(self._factory(command.origin.factory, command.version))
+        except InvalidFactoryFile:
+            return ()
+        return tuple(field.name for field in factory.requires.secrets)
 
     def _tool(self, factory: str, version: GitCommit | None, name: str) -> Tool | None:
         """The factory's tool by *name*, read from its folder now."""

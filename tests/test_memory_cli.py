@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from kinby.cli import main
-from kinby.contracts import MemoryRecalled
+from kinby.contracts import INSTANCE_LIST, ErrorCode, MemoryRecalled
 from kinby.core.runtime_lock import runtime_lock
 from kinby.instance import Instance, init_instance, load_instance
 from kinby.instance.database import open_database
@@ -18,8 +18,10 @@ from kinby.memory import Episode, Fact, GraphStore, NodeId, RecappedTurn, memory
 from kinby.memory.facade import RecappedRun
 from kinby.memory.tools import hits_json, open_memory
 from kinby.plugins import ToolContext
+from kinby.plugins.hub import HubRefused, call_hub, hub_socket
 from tests.test_hub_factories import write_factory
 from tests.test_hub_line_intake import Owned, _started_workbench, owned
+from tests.test_hub_read_command import kinby_in_a_child
 from tests.test_hub_routing import control_token
 from tests.test_hub_workbench_memory import CHORES, _lessons, _run
 
@@ -228,6 +230,42 @@ def test_on_a_workbench_memory_commands_read_the_line_owners_memory_through_the_
     assert {hit["node"] for hit in searched} == {lessons["cec-backend"], lessons[None]}
     assert opened == json.loads(open_memory(owner, lessons[None]))
     assert episode == json.loads(open_memory(owner, _RUN_EPISODE.node))
+
+
+@pytest.mark.usefixtures("chores")
+def test_on_a_workbench_memory_commands_in_a_child_process_read_through_the_servers_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> tuple[NodeId, tuple[int | None, str, str], tuple[int | None, str, str]]:
+        async with owned(tmp_path, monkeypatch) as hub:
+            [lesson] = _lessons(hub.instance, None).values()
+            await _on_workbench(hub, monkeypatch)
+            async with hub_socket():
+                searched = await kinby_in_a_child("memory", "search", "install")
+                opened = await kinby_in_a_child("memory", "open", lesson)
+            return lesson, searched, opened
+
+    lesson, (searched, found, _), (opened, body, _) = asyncio.run(scenario())
+
+    assert (searched, opened) == (0, 0)
+    assert [hit["node"] for hit in json.loads(found)] == [lesson]
+    assert json.loads(body)["node"] == lesson
+
+
+@pytest.mark.usefixtures("chores")
+def test_a_workbenchs_socket_refuses_a_hub_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> HubRefused:
+        async with owned(tmp_path, monkeypatch) as hub:
+            await _on_workbench(hub, monkeypatch)
+            async with hub_socket():
+                monkeypatch.delenv("KINBY_CONTROL_TOKEN")
+                with pytest.raises(HubRefused) as refused:
+                    await call_hub(INSTANCE_LIST.name, {}, "the read")
+                return refused.value
+
+    assert asyncio.run(scenario()).error.code is ErrorCode.PERMISSION_DENIED
 
 
 @pytest.mark.usefixtures("chores")

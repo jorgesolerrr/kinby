@@ -2,18 +2,28 @@
 
 import asyncio
 import json
+import os
+import stat
+import sys
+from asyncio.subprocess import PIPE
 
 import pytest
 
 from kinby.cli import main
 from kinby.contracts import (
+    HUB_WRITE,
     IMAGE_PREPARE,
+    INSTANCE_REMOVE,
+    THREAD_APPROVAL_RESPOND,
+    ErrorCode,
     ImagePrepareCommand,
     ImagePrepareResult,
     OperationGetCommand,
     OperationGetResult,
 )
 from kinby.hub import BuiltImage, ImageSelection
+from kinby.instance.code import child_environment
+from kinby.plugins.hub import HUB_SOCKET_VARIABLE, HubRefused, call_hub, hub_socket
 from tests.test_hub import hub_client
 from tests.test_hub_home_reads import HomeHub, as_the_home_instance, home_hub
 
@@ -26,6 +36,66 @@ def as_home(monkeypatch: pytest.MonkeyPatch, hub: HomeHub) -> None:
 async def kinby(*arguments: str) -> int:
     """Run the CLI beside the hub, which keeps serving on this loop."""
     return await asyncio.to_thread(main, list(arguments))
+
+
+async def kinby_in_a_child(*arguments: str) -> tuple[int | None, str, str]:
+    """Run the CLI in a child process with the environment bash gives one, and return its exit
+    code and what it printed."""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import sys; from kinby.cli import main; sys.exit(main(sys.argv[1:]))",
+        *arguments,
+        env=child_environment(),
+        stdout=PIPE,
+        stderr=PIPE,
+    )
+    out, err = await process.communicate()
+    return process.returncode, out.decode(), err.decode()
+
+
+def test_hub_read_in_a_child_process_reaches_the_hub_through_the_runtimes_socket(
+    tmp_path, monkeypatch
+):
+    async def scenario() -> tuple[tuple[int | None, str, str], int]:
+        async with home_hub(tmp_path) as hub:
+            as_home(monkeypatch, hub)
+            async with hub_socket():
+                mode = os.stat(os.environ[HUB_SOCKET_VARIABLE]).st_mode
+                return await kinby_in_a_child("hub", "read", "instance.list"), mode
+
+    (code, out, err), mode = asyncio.run(scenario())
+
+    assert code == 0, err
+    assert {each["manifest_id"] for each in json.loads(out)["instances"]} == {"home", "alice"}
+    assert stat.S_ISSOCK(mode)
+    assert stat.S_IMODE(mode) == 0o600
+    assert HUB_SOCKET_VARIABLE not in os.environ
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        (HUB_WRITE.name, {"operation": "image_prepare", "arguments": {}}),
+        (INSTANCE_REMOVE.name, {"instance_id": "00000000-0000-0000-0000-000000000001"}),
+        (THREAD_APPROVAL_RESPOND.name, {}),
+    ],
+    ids=["hub-write", "admin", "control"],
+)
+def test_the_runtimes_socket_refuses_every_call_but_a_read(tmp_path, monkeypatch, method, params):
+    async def scenario() -> HubRefused:
+        async with home_hub(tmp_path) as hub:
+            as_home(monkeypatch, hub)
+            async with hub_socket():
+                monkeypatch.delenv("KINBY_CONTROL_TOKEN")
+                with pytest.raises(HubRefused) as refused:
+                    await call_hub(method, params, "the call")
+                return refused.value
+
+    refused = asyncio.run(scenario())
+
+    assert refused.error.code is ErrorCode.PERMISSION_DENIED
+    assert f'"{method}"' in refused.error.message
 
 
 def test_hub_read_prints_a_hub_read_as_compact_json(tmp_path, monkeypatch, capsys):
