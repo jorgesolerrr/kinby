@@ -168,7 +168,7 @@ The stable identity of one entry in the **instance registry**. It is distinct fr
 
 ### Instance secrets
 
-The environment values one managed **instance** holds, kept in a protected file beside that instance and never in the **instance registry** or the **hub**'s own environment. A container reads them once, when it is created, so replacing them changes nothing until a **container recreation**. Secrets used only by remote **MCP servers** stay on the hub and never enter the container.
+The environment values one managed **instance** holds, kept in a protected file of its own beside the **instance registry**, outside the directory its container mounts at `/instance`, and never in the registry itself or the **hub**'s own environment. A `.env` an older hub or an **adoption** left in the instance's directory moves there and is deleted from the directory. A local instance no hub manages keeps reading `.env` from its own directory. A container reads them once, when it is created, so replacing them changes nothing until a **container recreation**. Secrets used only by remote **MCP servers** stay on the hub and never enter the container.
 _Avoid_: credentials, env vars
 
 ### Hub secret
@@ -243,7 +243,7 @@ _Avoid_: undelete, recreate
 
 ### Instance deletion
 
-The **lifecycle operation** that permanently deletes a removed **instance**'s owned storage: the directories and named volumes its **storage inventory** records as writable, and nothing its **manifest** merely references. A preview lists those targets first, and names any writable bind the hub cannot see as a retained bind, which stays on the Docker host. The deletion checks them again and refuses if they changed or if another record shares them. Each target leaves the inventory once it is gone, so a retry continues with what is left. Once nothing owned remains, the hub marks the record deleted and it leaves both lists. Its operations stay readable. The path and container name stay on that record, and both are unique, so adopting a replacement that reuses either one is a blocking adoption finding.
+The **lifecycle operation** that permanently deletes a removed **instance**'s owned storage: the directories and named volumes its **storage inventory** records as writable, and its **instance secrets**, and nothing its **manifest** merely references. A preview lists those targets first, and names any writable bind the hub cannot see as a retained bind, which stays on the Docker host. The deletion checks them again and refuses if they changed or if another record shares them. Each target leaves the inventory once it is gone, so a retry continues with what is left. Once nothing owned remains, the hub marks the record deleted and it leaves both lists. Its operations stay readable. The path and container name stay on that record, and both are unique, so adopting a replacement that reuses either one is a blocking adoption finding.
 _Avoid_: purge, destroy, remove
 
 ### Lifecycle recovery

@@ -1,11 +1,19 @@
 """Write secrets to protected files, and keep the hub's own (ADR 0095)."""
 
+import errno
 import json
 import os
+import stat
+from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
+from uuid import UUID
+
+from dotenv import dotenv_values
 
 from kinby.contracts import HubSecretName
 from kinby.core.errors import HubSecretNotFound
+from kinby.instance.layout import ENV_NAME
 
 
 def write_protected(path: Path, body: str) -> None:
@@ -61,3 +69,99 @@ class HubSecrets:
 
     def _write(self, secrets: dict[HubSecretName, str]) -> None:
         replace_protected(self._path, json.dumps(secrets))
+
+
+class InstanceSecrets:
+    """Each managed instance's and workbench's secrets, in a protected `.env` of its own beside the
+    instance registry, outside the directory its container mounts at /instance (ADR 0139)."""
+
+    def __init__(self, directory: Path) -> None:
+        self._directory = directory
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # A replacement the process died in the middle of leaves its values in a second copy.
+        for staging in directory.glob("*.replacing"):
+            staging.unlink()
+
+    def path(self, instance_id: UUID) -> Path:
+        return self._directory / f"{instance_id}{ENV_NAME}"
+
+    def values(self, instance_id: UUID) -> dict[str, str]:
+        return _read_dotenv(self.path(instance_id))
+
+    def write(self, instance_id: UUID, secrets: Mapping[str, str]) -> None:
+        """Replace every secret the instance holds with *secrets*."""
+        replace_protected(self.path(instance_id), _dotenv(secrets))
+
+    def merge(self, instance_id: UUID, secrets: Mapping[str, str]) -> None:
+        """Replace the named secrets and keep the rest."""
+        self.write(instance_id, self.values(instance_id) | dict(secrets))
+
+    def copy(self, instance_id: UUID, directory: Path) -> bool:
+        """Hold what the `.env` in the instance's *directory* holds, and nothing held before: an
+        instance being adopted has no secrets here yet but those its previous runtime reads.
+        Without one, an earlier adoption already moved it here, so what is held stays.
+
+        Returns whether a `.env` was copied from *directory*.
+        """
+        if (values := _regular_dotenv(directory / ENV_NAME)) is not None:
+            self.write(instance_id, values)
+            return True
+        return False
+
+    def take(self, instance_id: UUID, directory: Path) -> None:
+        """Move in the `.env` an older hub left in the instance's *directory*, and leave nothing
+        by that name there.
+
+        Once secrets are held here, the directory's `.env` is the container's own writing, so it
+        is deleted unread.
+        """
+        legacy = directory / ENV_NAME
+        if not self.path(instance_id).exists():
+            self.write(instance_id, _regular_dotenv(legacy) or {})
+        for left in (legacy, staging_path(legacy)):
+            with suppress(FileNotFoundError, IsADirectoryError):
+                left.unlink()
+
+    def delete(self, instance_id: UUID) -> None:
+        self.path(instance_id).unlink(missing_ok=True)
+
+
+def _read_dotenv(path: Path) -> dict[str, str]:
+    return {
+        name: value
+        for name, value in dotenv_values(path, interpolate=False).items()
+        if value is not None
+    }
+
+
+def _regular_dotenv(path: Path) -> dict[str, str] | None:
+    """The values in the regular file at *path*, or None when something else is there.
+
+    The container writes this directory, so a link is never followed, and a pipe is never waited
+    on.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENXIO):
+            return None
+        raise
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        return None
+    with os.fdopen(descriptor, encoding="utf-8") as handle:
+        return {
+            name: value
+            for name, value in dotenv_values(stream=handle, interpolate=False).items()
+            if value is not None
+        }
+
+
+def _dotenv(secrets: Mapping[str, str]) -> str:
+    return "".join(f"{name}={_dotenv_value(value)}\n" for name, value in secrets.items())
+
+
+def _dotenv_value(value: str) -> str:
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"

@@ -3,6 +3,7 @@ turn started with (ADR 0111, ADR 0129)."""
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -10,12 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from dotenv import dotenv_values
 from pydantic import TypeAdapter
 
 from kinby.contracts import McpHttpEntry, McpServerEntry, McpServerName, ToolState
 from kinby.instance import Instance, ToolStates
-from kinby.instance.layout import ENV_NAME, MCP_FAILURES_NAME, SKILLS_LOCK_NAME
+from kinby.instance.layout import MCP_FAILURES_NAME, SKILLS_LOCK_NAME
 from kinby.instance.skills_lock import read_lock
 from kinby.plugins.listed_tools import listed, mcp_tools_listed, record_mcp_tools
 
@@ -65,11 +65,10 @@ async def mcp_tools(
     from kinby.plugins.mcp_connection import NotConnected, SignInNeeded, connected_server
     from kinby.plugins.tool_search import SearchableGroup
 
-    secrets = {
-        name: value
-        for name, value in dotenv_values(instance.path / ENV_NAME, interpolate=False).items()
-        if value is not None
-    }
+    # A hub hands its instance's secrets in through the container's environment. A local
+    # instance no hub manages has its .env loaded into it at boot and before each turn, never
+    # over a value already there (ADR 0139).
+    secrets = dict(os.environ)
     source = (instance.path / SKILLS_LOCK_NAME).resolve()
     loaded: list[Tool] = []
     searchable: list[SearchableGroup] = []

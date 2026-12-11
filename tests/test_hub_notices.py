@@ -118,9 +118,7 @@ ROUTE_MISSING = HubRouteMissing(
 
 
 def _rewrite_environment(hub: Hub, instance_id: UUID, environment: dict[str, str]) -> None:
-    (hub.instances_directory / str(instance_id) / ".env").write_text(
-        "".join(f"{name}='{value}'\n" for name, value in environment.items())
-    )
+    hub.instance_secrets.write(instance_id, environment)
 
 
 def _routed_hub(tmp_path: Path) -> Hub:

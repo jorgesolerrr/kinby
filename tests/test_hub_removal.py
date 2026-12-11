@@ -741,12 +741,14 @@ class CrashingRestoration(FakeRuntime):
 
 
 def _snapshot(source: Path, destination: Path) -> None:
-    """Copy the registry the way a killed process leaves it on disk."""
+    """Copy the registry and the instance secrets beside it the way a killed process leaves them
+    on disk."""
     destination.mkdir(parents=True)
     database = source / "registry.sqlite"
     with sqlite3.connect(database) as connection:
         connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     shutil.copy(database, destination / "registry.sqlite")
+    shutil.copytree(source / "secrets", destination / "secrets")
 
 
 async def _drop_scheduled_work(*hubs: Hub | None) -> None:

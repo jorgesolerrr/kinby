@@ -425,13 +425,13 @@ def test_a_failed_secrets_replacement_does_not_block_restoring_a_stopped_contain
         hub = hub_at(tmp_path / "hub", runtime=runtime, images=FakeImages())
         client = hub_client(hub)
         created = await started_instance(client, hub, secrets={"PROVIDER_TOKEN": "first-value"})
-        instance_path = hub.instances_directory / str(created.instance_id)
+        secrets = hub.instance_secrets.path(created.instance_id)
         original = os.open
 
         def refuse_to_write(path: object, *arguments: object, **options: object) -> int:
             """Stand in for the disk failing under the secrets write."""
             named = Path(path) if isinstance(path, str | Path) else None
-            if named is not None and named.parent == instance_path:
+            if named is not None and named.parent == secrets.parent:
                 raise OSError("no space left on device")
             return original(path, *arguments, **options)  # ty: ignore[invalid-argument-type]
 

@@ -444,8 +444,7 @@ def _keyed_server() -> Iterator[str]:
 def test_a_server_is_asked_with_the_headers_its_entry_sets(tmp_path):
     hub = _hub(tmp_path)
     directory = _started(hub)
-    with (directory / ".env").open("a", encoding="utf-8") as env:
-        env.write("API_KEY=key\n")
+    hub.instance_secrets.merge(UUID(directory.name), {"API_KEY": "key"})
     with _keyed_server() as url:
         _library_server(hub, "keyed", _remote(url, {"X-Api-Key": "${API_KEY}"}))
 

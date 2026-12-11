@@ -212,8 +212,7 @@ def test_a_replacement_unlinks_a_field_that_holds_another_value_and_names_its_in
         await set_hub_secret(client, "GITHUB_TOKEN", "ghp-first")
         kept = await _linked(client, hub, "kept")
         drifted = await _linked(client, hub, "drifted")
-        secrets = hub.instances_directory / str(drifted.instance_id) / ".env"
-        secrets.write_text(secrets.read_text().replace("ghp-first", "ghp-by-hand"))
+        hub.instance_secrets.merge(drifted.instance_id, {"GITHUB_TOKEN": "ghp-by-hand"})
 
         outcome = await _replaced(client, hub, "ghp-second")
 
@@ -317,7 +316,7 @@ def test_a_replacement_that_fails_a_write_rolls_back_so_a_retry_rewrites_every_i
         def refuse_the_second_write(path: object, *arguments: object, **options: object) -> int:
             """Stand in for the disk failing under the second instance's write."""
             nonlocal writes
-            if isinstance(path, str | Path) and Path(path).name == ".env.replacing":
+            if isinstance(path, str | Path) and Path(path).name.endswith(".env.replacing"):
                 writes += 1
                 if writes == 2:
                     raise OSError(f"no space left on device while writing {_SENTINEL}")

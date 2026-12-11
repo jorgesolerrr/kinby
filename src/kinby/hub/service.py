@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import IO
 from uuid import UUID, uuid4
 
-from dotenv import dotenv_values
 from pydantic import JsonValue
 
 from kinby.contracts import (
@@ -479,7 +478,7 @@ from kinby.hub.registry import (
 from kinby.hub.relay import relayed_call
 from kinby.hub.replies import Replies
 from kinby.hub.runs import FactoryRuns, LostAnswer, UndeliveredCall, Untold
-from kinby.hub.secrets import HubSecrets, replace_protected, write_protected
+from kinby.hub.secrets import HubSecrets, InstanceSecrets
 from kinby.hub.setup import (
     ENVIRONMENT_NAME,
     configuration,
@@ -1026,6 +1025,7 @@ class Hub:
             self.library.receive()
             self.library.convert(record.path for record in self.registry.managed_instances())
             self.secrets = HubSecrets(self.directory / "hub-secrets.json")
+            self.instance_secrets = InstanceSecrets(self.directory / "secrets")
             self.browser_profiles = BrowserProfiles(self.directory / "browser-profiles")
             self.vault = Vault(self.directory / "vault")
             self.mcp_sign_ins = McpSignIns(self.directory / "mcp-sign-ins", self.vault.key, clock)
@@ -1769,7 +1769,7 @@ class Hub:
             image=image,
             storage=storage,
             command=command,
-            env=self._environment(record.path),
+            env=self.instance_secrets.values(record.instance_id),
             port=_INSTANCE_PORT,
         )
 
@@ -1786,8 +1786,10 @@ class Hub:
         """
         if staging.exists():
             shutil.rmtree(staging)
+            self.instance_secrets.delete(record.instance_id)
         if unmounted and (await self._runtime.status(record.runtime_id)).state == "absent":
             shutil.rmtree(record.path)
+            self.instance_secrets.delete(record.instance_id)
             self.registry.release_storage(record.instance_id, list(unmounted))
 
     async def _initialize_from_image(
@@ -1823,7 +1825,7 @@ class Hub:
         init_instance(staging, model=model)
         self._write_configuration(staging, record.manifest_id, record.persona_name)
         _write_behavior_prompt(staging, configured)
-        self._write_secrets(staging / ".env", self._instance_secrets(model, secrets))
+        self.instance_secrets.write(record.instance_id, self._instance_secrets(model, secrets))
         inspect_instance(staging)
         return description
 
@@ -1844,7 +1846,7 @@ class Hub:
         An instance created before its route reaches the hub from its next container on.
         """
         if route := self._hub_route(record, self._manifest(record)):
-            self._replace_secrets(record.path, route)
+            self.instance_secrets.merge(record.instance_id, route)
 
     async def prepare_image(
         self, command: ImagePrepareCommand, requester: UUID | None = None
@@ -1942,7 +1944,7 @@ class Hub:
             except ManagedInstanceNotFound as exc:
                 self.registry.finish_operation(operation_id, OperationState.FAILED, str(exc))
                 return
-            secrets = self._environment(record.path).values()
+            secrets = self.instance_secrets.values(record.instance_id).values()
             self.registry.set_intended_state(instance_id, IntendedState.RUNNING)
             try:
                 record = self._active_instance(instance_id)
@@ -1987,7 +1989,9 @@ class Hub:
         description = await self._runtime.describe(record.runtime_id)
         if description is None or description.secrets_digest is None:
             return False
-        return description.secrets_digest != secrets_digest(self._environment(record.path))
+        return description.secrets_digest != secrets_digest(
+            self.instance_secrets.values(record.instance_id)
+        )
 
     async def start_login(self, command: InstanceLoginStartCommand) -> LifecycleOperationResult:
         """Sign one of the instance's subscription logins in, or return the one running.
@@ -2148,7 +2152,7 @@ class Hub:
                     linked = self._linked_values(typed, links)
                     values = typed | linked
                     self._validate_secret_names(values)
-                    self._replace_secrets(record.path, values)
+                    self.instance_secrets.merge(record.instance_id, values)
                 except Exception as exc:
                     self._fail(
                         operation_id,
@@ -2304,7 +2308,7 @@ class Hub:
                     variables = [variable for variable, hub in linked.items() if hub == name]
                     if record is None or not record.active or not variables:
                         continue
-                    environment = self._environment(record.path)
+                    environment = self.instance_secrets.values(record.instance_id)
                     held = [v for v in variables if environment.get(v) in (previous, value)]
                     drifted = [v for v in variables if v not in held]
                     if held:
@@ -2313,7 +2317,7 @@ class Hub:
                             f"instance {record.manifest_id}",
                             f"Writing the new value into {record.manifest_id}'s secrets.",
                         )
-                        self._replace_secrets(record.path, dict.fromkeys(held, value))
+                        self.instance_secrets.merge(record.instance_id, dict.fromkeys(held, value))
                         rewritten.append((record, held))
                     if drifted:
                         self.registry.link_secrets(instance_id, {}, unlinked=drifted)
@@ -2322,7 +2326,9 @@ class Hub:
             if previous is not None:
                 for record, held in rewritten:
                     async with self._locks.setdefault(record.instance_id, asyncio.Lock()):
-                        self._replace_secrets(record.path, dict.fromkeys(held, previous))
+                        self.instance_secrets.merge(
+                            record.instance_id, dict.fromkeys(held, previous)
+                        )
             raise
         return [record for record, _ in rewritten], unlinked
 
@@ -2356,7 +2362,7 @@ class Hub:
             command.skills,
             command.hash,
             command.mcp_servers,
-            self._environment(record.path),
+            self.instance_secrets.values(record.instance_id),
         )
         self.mcp_sign_ins.keep(record.instance_id, [server.name for server in picked.mcp_servers])
         return self._signed_in_picks(record, picked)
@@ -2400,7 +2406,7 @@ class Hub:
                 record.instance_id,
                 command.server,
                 entry,
-                self._environment(record.path),
+                self.instance_secrets.values(record.instance_id),
                 hub_url,
             )
         )
@@ -2441,7 +2447,7 @@ class Hub:
             # code_run reports a malformed project to the agent; the toolset reads it as empty.
             authored, held = (), ()
         read_only = read_only_tools(record.path)
-        is_set = bool(self._environment(record.path).get(variable, "").strip())
+        is_set = bool(self.instance_secrets.values(record.instance_id).get(variable, "").strip())
         return InstanceToolsetResult(
             built_in_groups=built_in_groups(record.path, manifest, search_key_held=is_set),
             mcp_server_groups=mcp_server_groups(record.path, manifest),
@@ -2555,6 +2561,21 @@ class Hub:
         try:
             async with self._locks.setdefault(record.instance_id, asyncio.Lock()):
                 try:
+                    # The previous runtime's drain answers to the control token in its .env.
+                    copied = self.instance_secrets.copy(record.instance_id, record.path)
+                    try:
+                        await self._relinquish(operation_id, record, command)
+                    except Exception as exc:
+                        try:
+                            self._fail(operation_id, record, str(exc) or type(exc).__name__)
+                        finally:
+                            if copied:
+                                self.instance_secrets.delete(record.instance_id)
+                        return
+                    except BaseException:
+                        if copied:
+                            self.instance_secrets.delete(record.instance_id)
+                        raise
                     await self._hand_over(operation_id, record, command)
                 except Exception as exc:
                     self._fail(operation_id, record, str(exc) or type(exc).__name__)
@@ -2574,15 +2595,17 @@ class Hub:
         record: ManagedInstance,
         command: InstanceAdoptCommand,
     ) -> None:
-        """Take the previous runtime down, then bring the same storage up under this hub.
+        """Bring the relinquished storage up under this hub.
 
         Ownership moves in one recorded step, once the previous runtime is down and
         before its container goes. From there on the data is this hub's, so an
         interruption leaves a missing container rather than an unclaimed instance.
         """
-        await self._relinquish(operation_id, record, command)
-        self._record(operation_id, "configure", "Writing this hub's control token beside it.")
-        self._replace_secrets(record.path, {CONTROL_TOKEN_VARIABLE: new_control_token()})
+        self._record(operation_id, "configure", "Moving its secrets to this hub, with a new token.")
+        self.instance_secrets.take(record.instance_id, record.path)
+        self.instance_secrets.merge(
+            record.instance_id, {CONTROL_TOKEN_VARIABLE: new_control_token()}
+        )
         self._record(operation_id, "claim", "The previous runtime is down. The hub owns this now.")
         self.registry.mark_prepared(record.instance_id)
         self._record(operation_id, "remove", "Removing the previous container, keeping storage.")
@@ -2593,7 +2616,7 @@ class Hub:
                 instance_id=record.runtime_id,
                 image=record.image_id or "",
                 storage=record.storage,
-                env=self._environment(record.path),
+                env=self.instance_secrets.values(record.instance_id),
                 port=_INSTANCE_PORT,
             )
         )
@@ -2743,6 +2766,7 @@ class Hub:
         image: str,
     ) -> None:
         self._record(operation_id, "create", f"Creating the container from image {image}.")
+        self.instance_secrets.take(record.instance_id, record.path)
         self._write_hub_url(record)
         await self._runtime.create(self._container(record, image, record.storage))
 
@@ -2813,7 +2837,7 @@ class Hub:
         lock = read_lock(record.path)
         if lock.skills or lock.mcp_servers:
             self._record(operation_id, "picks", "Bringing the picks up to the library's.")
-            environment = self._environment(record.path)
+            environment = self.instance_secrets.values(record.instance_id)
             synced = await self.library.sync(record.path, environment)
             await self.mcp_sign_ins.recheck(
                 record.instance_id, read_lock(record.path).mcp_servers, environment
@@ -3080,6 +3104,7 @@ class Hub:
             await self._runtime.delete_volume(volume)
             self.registry.release_storage(record.instance_id, entries)
         self.mcp_sign_ins.forget(record.instance_id)
+        self.instance_secrets.delete(record.instance_id)
         self.registry.mark_deleted(record.instance_id)
 
     def _deletion_targets(self, record: ManagedInstance) -> InstanceDeletePreviewResult:
@@ -3334,7 +3359,7 @@ class Hub:
         address = await self._runtime.address(record.runtime_id)
         if address is None:
             raise ControlUnreachable("The instance's lifecycle endpoint cannot be reached.")
-        token = self._environment(record.path).get(CONTROL_TOKEN_VARIABLE, "")
+        token = self.instance_secrets.values(record.instance_id).get(CONTROL_TOKEN_VARIABLE, "")
         return ControlEndpoint(address=address, token=ControlToken(token))
 
     async def _endpoint(self, record: ManagedInstance) -> ControlEndpoint:
@@ -3358,7 +3383,9 @@ class Hub:
         self.registry.finish_operation(
             operation_id,
             OperationState.FAILED,
-            self._redact(detail, [*submitted, *self._environment(record.path).values()]),
+            self._redact(
+                detail, [*submitted, *self.instance_secrets.values(record.instance_id).values()]
+            ),
         )
 
     def _fail_if_unfinished(self, operation_id: UUID) -> None:
@@ -3381,7 +3408,18 @@ class Hub:
         The images nothing refers to go after it, in the background.
         """
         await self._runtime.remove_setup_containers()
+        # An unprepared record may be an adoption whose previous runtime still reads its .env.
+        prepared = [record for record in self.registry.managed_instances() if record.prepared]
+        self._migrate_secrets(prepared)
         recovery = await recover_lifecycle(self.registry, self._runtime, self._restore_start)
+        migrated = {record.instance_id for record in prepared}
+        self._migrate_secrets(
+            [
+                record
+                for record in self.registry.managed_instances()
+                if record.prepared and record.instance_id not in migrated
+            ]
+        )
         self._schedule(self._collect_images())
         self.runs.resume()
         self.outbox.resume()
@@ -3392,6 +3430,14 @@ class Hub:
         if not self._home_lost(recovery):
             return recovery
         return replace(recovery, home=self._create_home())
+
+    def _migrate_secrets(self, records: Collection[ManagedInstance]) -> None:
+        for record in records:
+            try:
+                self.instance_secrets.take(record.instance_id, record.path)
+            except Exception:
+                # The instance's next container creation tries again and fails on it there.
+                _logger.exception("Could not move the .env of %s", record.instance_id)
 
     def _home_lost(self, recovery: LifecycleRecovery) -> bool:
         """Whether no instance is marked home, or recovery found the marked one's creation never
@@ -3628,9 +3674,10 @@ class Hub:
             return DeclaredSetup(setup_fields=[], logins=list(record.workbench.logins))
         return self.registry.description()
 
-    @classmethod
-    def _files(cls, record: ManagedInstance) -> _InstanceFiles:
-        return _InstanceFiles(cls._environment(record.path), cls._manifest(record))
+    def _files(self, record: ManagedInstance) -> _InstanceFiles:
+        return _InstanceFiles(
+            self.instance_secrets.values(record.instance_id), self._manifest(record)
+        )
 
     @staticmethod
     def _manifest(record: ManagedInstance) -> Manifest | None:
@@ -3706,7 +3753,7 @@ class Hub:
         text = b"".join(chunks).decode(errors="replace")
         return InstanceLogsResult(
             instance_id=record.instance_id,
-            text=self._redact(text, self._environment(record.path).values()),
+            text=self._redact(text, self.instance_secrets.values(record.instance_id).values()),
         )
 
     async def create_workbench(self, command: WorkbenchCreateCommand) -> WorkbenchCreateResult:
@@ -3780,8 +3827,8 @@ class Hub:
         ) -> Sequence[SubscriptionLogin]:
             self._record(operation_id, "initialize", "Writing the workbench's secrets.")
             staging.mkdir()
-            self._write_secrets(
-                staging / ".env", secrets | {CONTROL_TOKEN_VARIABLE: new_control_token()}
+            self.instance_secrets.write(
+                record.instance_id, secrets | {CONTROL_TOKEN_VARIABLE: new_control_token()}
             )
             return logins
 
@@ -3792,14 +3839,14 @@ class Hub:
     async def list_workbenches(self, command: WorkbenchListCommand) -> WorkbenchListResult:
         return WorkbenchListResult(
             workbenches=[
-                await self._workbench(record, self._environment(record.path))
+                await self._workbench(record, self.instance_secrets.values(record.instance_id))
                 for record in self.registry.listed_workbenches(removed=command.removed)
             ]
         )
 
     async def get_workbench(self, command: WorkbenchGetCommand) -> Workbench:
         record = self._active_workbench(command.workbench_id)
-        return await self._workbench(record, self._environment(record.path))
+        return await self._workbench(record, self.instance_secrets.values(record.instance_id))
 
     async def start_workbench(self, command: WorkbenchStartCommand) -> WorkbenchOperationResult:
         self._active_workbench(command.workbench_id)
@@ -3871,7 +3918,7 @@ class Hub:
         self._active_workbench(command.workbench_id)
         self.registry.set_workbench_commands(command.workbench_id, command.name, command.commands)
         record = self._active_workbench(command.workbench_id)
-        return await self._workbench(record, self._environment(record.path))
+        return await self._workbench(record, self.instance_secrets.values(record.instance_id))
 
     async def add_workbench_login(self, command: WorkbenchLoginAddCommand) -> Workbench:
         """Give the workbench one more login, with a volume of its own unless one is already
@@ -3893,7 +3940,7 @@ class Hub:
         )
         self.registry.add_workbench_login(record.instance_id, login, () if held else (volume,))
         record = self._active_workbench(command.workbench_id)
-        return await self._workbench(record, self._environment(record.path))
+        return await self._workbench(record, self.instance_secrets.values(record.instance_id))
 
     async def start_workbench_login(
         self, command: WorkbenchLoginStartCommand
@@ -4077,7 +4124,7 @@ class Hub:
         runs the browser service."""
         assert record.workbench is not None
         return _Holding(
-            secrets=self._environment(record.path).keys(),
+            secrets=self.instance_secrets.values(record.instance_id).keys(),
             values=record.workbench.values.keys(),
             commands=record.workbench.commands.keys(),
             signed_in=[
@@ -4510,7 +4557,7 @@ class Hub:
             address = await self._runtime.address(record.runtime_id)
         except Exception:
             return InstanceUnreachable.UNAVAILABLE
-        token = self._environment(record.path).get(CONTROL_TOKEN_VARIABLE)
+        token = self.instance_secrets.values(record.instance_id).get(CONTROL_TOKEN_VARIABLE)
         if address is None or not token:
             return InstanceUnreachable.UNAVAILABLE
         return InstanceEndpoint(
@@ -4570,7 +4617,7 @@ class Hub:
             else TokenSignalConfig(delivery.secret, delivery.delivery_header)
         )
         workbench = self.registry.instance(line.workbench_id)
-        held = {} if workbench is None else self._environment(workbench.path)
+        held = {} if workbench is None else self.instance_secrets.values(workbench.instance_id)
         return LineDelivery(signal, held.get(delivery.secret, ""))
 
     def signal_accepted(self, instance_id: UUID, signal: Signal) -> None:
@@ -4735,23 +4782,6 @@ class Hub:
             raise ValueError(f'Invalid environment variable name: "{invalid[0]}".')
 
     @staticmethod
-    def _dotenv_value(value: str) -> str:
-        return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-    @classmethod
-    def _dotenv(cls, secrets: dict[str, str]) -> str:
-        return "".join(f"{name}={cls._dotenv_value(value)}\n" for name, value in secrets.items())
-
-    @classmethod
-    def _write_secrets(cls, path: Path, secrets: dict[str, str]) -> None:
-        write_protected(path, cls._dotenv(secrets))
-
-    @classmethod
-    def _replace_secrets(cls, directory: Path, secrets: dict[str, str]) -> None:
-        """Merge the submitted values in through one rename."""
-        replace_protected(directory / ".env", cls._dotenv(cls._environment(directory) | secrets))
-
-    @staticmethod
     def _toml_string(value: str) -> str:
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -4773,14 +4803,6 @@ class Hub:
                 break
         _set_listen(lines)
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    @staticmethod
-    def _environment(path: Path) -> dict[str, str]:
-        return {
-            name: value
-            for name, value in dotenv_values(path / ".env", interpolate=False).items()
-            if value is not None
-        }
 
     @staticmethod
     def _redact(message: str, secrets: Collection[str]) -> str:

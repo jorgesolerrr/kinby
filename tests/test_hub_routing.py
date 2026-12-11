@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 import aiohttp
 import pytest
 from aiohttp import web
-from dotenv import dotenv_values
 
 from kinby.cli import main
 from kinby.contracts import ControlToken, ErrorCode, FrameType, SignalReceived
@@ -44,10 +43,7 @@ async def instance_served(dispatcher: Dispatcher, token: ControlToken) -> AsyncI
 
 
 def control_token(hub: Hub, instance_id: str) -> ControlToken:
-    values = dotenv_values(hub.instances_directory / instance_id / ".env", interpolate=False)
-    token = values[CONTROL_TOKEN_VARIABLE]
-    assert token is not None
-    return ControlToken(token)
+    return ControlToken(hub.instance_secrets.values(UUID(instance_id))[CONTROL_TOKEN_VARIABLE])
 
 
 async def running_instance(

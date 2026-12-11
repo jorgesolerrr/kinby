@@ -280,14 +280,15 @@ def test_a_linked_skills_folder_or_lock_is_refused_and_nothing_outside_is_touche
     (directory / "skills").mkdir()
     lock = directory / "skills-lock.json"
     lock.unlink()
-    lock.symlink_to(directory / ".env")
-    secrets = (directory / ".env").read_text(encoding="utf-8")
+    held = hub.instance_secrets.path(UUID(directory.name))
+    lock.symlink_to(held)
+    secrets = held.read_text(encoding="utf-8")
 
     assert "sk-test" not in _refused(_read(client, directory))
     _refused(_set(client, directory, ["tdd"], None))
 
     assert lock.is_symlink()
-    assert (directory / ".env").read_text(encoding="utf-8") == secrets
+    assert held.read_text(encoding="utf-8") == secrets
 
 
 def test_dropping_a_pick_the_agent_swapped_for_a_link_removes_only_the_link(tmp_path):

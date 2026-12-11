@@ -5,7 +5,7 @@ import asyncio
 import json
 import os
 import sys
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -73,6 +73,16 @@ def echo(
             "tool_states": dict.fromkeys(loaded, ToolState.LOADED),
         }
     )
+
+
+@pytest.fixture(autouse=True)
+def environment() -> Iterator[None]:
+    """Each turn loads the instance's .env into the process environment, as boot does, and the
+    servers read their variables from there too, so no test leaves its secrets to the next."""
+    kept = os.environ.copy()
+    yield
+    os.environ.clear()
+    os.environ.update(kept)
 
 
 @pytest.fixture(autouse=True)
@@ -330,6 +340,48 @@ def test_a_local_server_sees_its_declared_variables_and_no_other_env_key(
     seen = json.loads(result(payloads).output)
     assert seen["ECHO_KEY"] == "declare"
     assert "OTHER_SECRET" not in seen
+
+
+def test_a_managed_instance_without_an_env_file_fills_variables_from_its_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    instance = instance_at(tmp_path)
+    # Shorter than the redaction registry's 8-char floor, so the echoed argument stays visible.
+    monkeypatch.setenv("ECHO_KEY", "fromhub")
+    pick(instance, echo=echo("arguments", args=("--key", "${ECHO_KEY}")))
+
+    payloads = asyncio.run(turn(instance, [("echo__arguments", {})], PermissionMode.FULL_ACCESS))
+
+    assert not (tmp_path / ".env").exists()
+    assert json.loads(result(payloads).output) == ["--key", "fromhub"]
+
+
+def test_the_containers_environment_beats_an_env_file_in_the_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    instance = instance_at(tmp_path)
+    monkeypatch.setenv("ECHO_KEY", "fromhub")
+    (tmp_path / ".env").write_text("ECHO_KEY=planted\n", encoding="utf-8")
+    pick(instance, echo=echo("arguments", args=("--key", "${ECHO_KEY}")))
+
+    payloads = asyncio.run(turn(instance, [("echo__arguments", {})], PermissionMode.FULL_ACCESS))
+
+    assert json.loads(result(payloads).output) == ["--key", "fromhub"]
+
+
+def test_a_managed_instance_ignores_an_unset_variable_planted_in_its_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    instance = instance_at(tmp_path)
+    monkeypatch.setenv(CONTROL_TOKEN_VARIABLE, "hub-token")
+    monkeypatch.delenv("ECHO_KEY", raising=False)
+    (tmp_path / ".env").write_text("ECHO_KEY=planted\n", encoding="utf-8")
+    pick(instance, echo=echo("arguments", args=("--key", "${ECHO_KEY}")))
+
+    asyncio.run(turn(instance, [], PermissionMode.FULL_ACCESS))
+
+    assert "ECHO_KEY" not in os.environ
+    assert "ECHO_KEY" in failed_mcp_servers(instance.manifest.state_dir)["echo"]
 
 
 def test_an_env_value_takes_the_instances_secret_its_default_or_stays_as_written(
