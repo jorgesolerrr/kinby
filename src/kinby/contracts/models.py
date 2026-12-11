@@ -97,9 +97,9 @@ class Scope(StrEnum):
     #: instance's vault, and list and save its browser profiles and list its vault entries. Only
     #: a browser-on instance holds it, on its hub route (ADR 0114).
     BROWSER_OPEN = "browser:open"
-    #: Get a current access token for one of the instance's MCP sign-ins. Every instance holds it,
-    #: on its hub route (ADR 0128).
-    MCP_TOKEN = "mcp:token"
+    #: Get the hub's route to one of the instance's remote MCP servers, which carries its calls
+    #: with the credentials the hub holds. Every instance holds it, on its hub route (ADR 0139).
+    MCP_ROUTE = "mcp:route"
     #: Search and open, read-only, the memory of the owner of a line the workbench carries, for
     #: one of that line's runs. Every workbench holds it, on its hub route (ADR 0134).
     WORKBENCH_MEMORY = "workbench:memory"
@@ -127,8 +127,8 @@ NOTIFICATION_SCOPES = frozenset({Scope.NOTIFICATION_RAISE})
 LINE_SCOPES = frozenset({Scope.LINE_INTAKE, Scope.LINE_OWNER})
 #: What an instance whose manifest turns the browser on holds on its hub route (ADR 0113).
 BROWSER_SCOPES = frozenset({Scope.BROWSER_OPEN})
-#: What every instance holds on its hub route, for the MCP servers it signs in to (ADR 0128).
-MCP_TOKEN_SCOPES = frozenset({Scope.MCP_TOKEN})
+#: What every instance holds on its hub route, for its remote MCP servers (ADR 0139).
+MCP_ROUTE_SCOPES = frozenset({Scope.MCP_ROUTE})
 #: What every workbench holds on its hub route, for its runs' agent steps (ADR 0134).
 WORKBENCH_MEMORY_SCOPES = frozenset({Scope.WORKBENCH_MEMORY})
 #: What a client authenticated against the hub holds: a hub has one user.
@@ -136,7 +136,7 @@ HUB_SCOPES = (
     frozenset(Scope)
     - NOTIFICATION_SCOPES
     - BROWSER_SCOPES
-    - MCP_TOKEN_SCOPES
+    - MCP_ROUTE_SCOPES
     - WORKBENCH_MEMORY_SCOPES
     - {Scope.HUB_HOME}
 )
@@ -1754,16 +1754,17 @@ class McpSignInStartResult(ContractModel):
     authorization_url: str
 
 
-class McpSignInTokenCommand(ContractModel):
-    """Get a current access token for the calling instance's MCP sign-in to one server."""
+class McpRouteCommand(ContractModel):
+    """Get the hub's route to one of the calling instance's remote MCP servers."""
 
     server: McpServerName
-    #: The access token the server refused, which the hub renews even before it runs out.
-    refused: str | None = None
 
 
-class McpSignInTokenResult(ContractModel):
-    access_token: str
+class McpRouteResult(ContractModel):
+    #: Where the instance reaches the server through the hub.
+    url: str
+    #: The bearer token the route takes, for this instance and server only, until it expires.
+    token: str
 
 
 class InstanceMcpSignOutCommand(ContractModel):

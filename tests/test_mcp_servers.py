@@ -25,6 +25,7 @@ from kinby.contracts import (
     InstanceListResult,
     InstanceNotice,
     McpServer,
+    McpServerChoice,
     McpServerFailed,
     Payload,
     PermissionMode,
@@ -46,8 +47,9 @@ from kinby.plugins.listed_tools import mcp_tools_listed
 from kinby.plugins.mcp import failed_mcp_servers
 from kinby.plugins.mcp_connection import STDERR_TAIL
 from tests.mcp_oauth_server import OAuthMcpServer
-from tests.test_hub import FakeControl, hub_at, hub_client, started_instance
-from tests.test_hub_mcp_sign_ins import _Clock, _picked, _signed_in
+from tests.test_hub import hub_at, hub_client, started_instance
+from tests.test_hub_mcp_proxy import proxying_hub
+from tests.test_hub_mcp_sign_ins import _Clock, _library_server, _pick, _picked, _signed_in
 from tests.test_hub_routing import control_token
 from tests.test_hub_server import served, url
 from tests.test_instance_code import model_turn, scripted, turn
@@ -650,16 +652,23 @@ async def signed_in(
 ) -> AsyncIterator[tuple[Hub, Serve, Instance]]:
     """A served hub, and its instance that picked the server behind a sign-in as cockpit, with
     a fixed header, and signed in to it, holding its hub route."""
-    hub = hub_at(tmp_path / "hub", control=FakeControl(), **({"clock": clock} if clock else {}))
+    hub, port = proxying_hub(tmp_path, **({"clock": clock} if clock else {}))
     instance_id = await _picked(
         hub, {"url": oauth_server.url, "headers": {"X-Cockpit-Agent": "kinby"}}
     )
-    async with served(hub) as address:
+    async with served(hub, port=port) as address:
         await _signed_in(hub, instance_id, address)
-        monkeypatch.setenv(HUB_URL_VARIABLE, url(address, f"/instances/{instance_id}/hub"))
-        monkeypatch.setenv(HUB_SCOPES_VARIABLE, ",".join(hub.instance_scopes(instance_id)))
-        monkeypatch.setenv(CONTROL_TOKEN_VARIABLE, control_token(hub, str(instance_id)))
+        hold_hub_route(monkeypatch, hub, address, instance_id)
         yield hub, address, inspect_instance(hub.instances_directory / str(instance_id))
+
+
+def hold_hub_route(
+    monkeypatch: pytest.MonkeyPatch, hub: Hub, address: Serve, instance_id: UUID
+) -> None:
+    """Give the process the environment the hub gives the instance's container: its hub route."""
+    monkeypatch.setenv(HUB_URL_VARIABLE, url(address, f"/instances/{instance_id}/hub"))
+    monkeypatch.setenv(HUB_SCOPES_VARIABLE, ",".join(hub.instance_scopes(instance_id)))
+    monkeypatch.setenv(CONTROL_TOKEN_VARIABLE, control_token(hub, str(instance_id)))
 
 
 def instance_id(instance: Instance) -> UUID:
@@ -718,7 +727,7 @@ def test_a_turn_closes_the_http_client_of_each_remote_server_it_connected(
     assert all(client.is_closed for client in created)
 
 
-def test_a_token_the_server_stops_accepting_mid_turn_is_asked_for_once_more_and_the_call_retried(
+def test_a_token_the_server_stops_accepting_mid_turn_is_renewed_by_the_hub_and_the_call_goes_on(
     tmp_path: Path, oauth_server: OAuthMcpServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def scenario() -> list[str]:
@@ -785,3 +794,58 @@ def test_a_refused_sign_in_leaves_the_server_out_with_a_notice_until_jorge_signs
             assert await notices(hub) == []
 
     asyncio.run(scenario())
+
+
+def test_a_managed_instance_reaches_a_remote_server_with_secrets_only_the_hub_holds(
+    tmp_path: Path, echo_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> tuple[Instance, dict[str, str]]:
+        hub, port = proxying_hub(tmp_path)
+        client = hub_client(hub)
+        secrets = {"ECHO_PORT": str(echo_port), "ECHO_TOKEN": "s3"}
+        created = await started_instance(client, hub, secrets=secrets)
+        _library_server(
+            hub,
+            "echo",
+            {
+                "url": "http://127.0.0.1:${ECHO_PORT}/mcp",
+                "headers": {"Authorization": "Bearer ${ECHO_TOKEN}"},
+            },
+        )
+        await _pick(client, created.instance_id, McpServerChoice(name="echo"))
+        instance = inspect_instance(hub.instances_directory / str(created.instance_id))
+        async with served(hub, port=port) as address:
+            hold_hub_route(monkeypatch, hub, address, created.instance_id)
+            payloads = await turn(instance, [("echo__headers", {})], PermissionMode.FULL_ACCESS)
+        return instance, json.loads(result(payloads).output)
+
+    instance, seen = asyncio.run(scenario())
+
+    assert "ECHO_TOKEN" not in os.environ
+    assert seen["authorization"] == "Bearer s3"
+    assert failed_mcp_servers(instance.manifest.state_dir) == {}
+
+
+def test_a_remote_server_whose_variable_the_hub_lacks_is_left_out_with_a_notice_naming_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> Instance:
+        hub, port = proxying_hub(tmp_path)
+        client = hub_client(hub)
+        created = await started_instance(client, hub)
+        _library_server(
+            hub, "echo", {"url": "http://127.0.0.1:1/mcp", "headers": {"X-Key": "${ECHO_KEY}"}}
+        )
+        await _pick(client, created.instance_id, McpServerChoice(name="echo"))
+        instance = inspect_instance(hub.instances_directory / str(created.instance_id))
+        async with served(hub, port=port) as address:
+            hold_hub_route(monkeypatch, hub, address, created.instance_id)
+            await turn(instance, [], PermissionMode.FULL_ACCESS)
+        return instance
+
+    instance = asyncio.run(scenario())
+
+    assert failed_mcp_servers(instance.manifest.state_dir) == {
+        "echo": 'MCP server "echo" needs ECHO_KEY, which the instance\'s secrets lack, so the '
+        "turn ran without it."
+    }

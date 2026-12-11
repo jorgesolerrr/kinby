@@ -22,6 +22,7 @@ from kinby.contracts import (
 from kinby.core.contract_server import serve_contract
 from kinby.core.routing import Dispatcher
 from kinby.hub.access import SESSION_COOKIE, HubAccess, SessionId
+from kinby.hub.mcp_proxy import RouteRefused, proxied
 from kinby.hub.mcp_sign_ins import CALLBACK_PATH, McpSignIns
 from kinby.hub.models import InstanceEndpoint, InstanceRouting, InstanceUnreachable, Signal
 from kinby.hub.relay import (
@@ -44,8 +45,8 @@ SANDBOX = Path(__file__).parent / "sandbox"
 
 class HubContractServer:
     """Serve the hub's contract at ``/ws``, the browser session's routes, the channels' public
-    routes, the route an MCP sign-in comes back to, what a view's page may load, and the web
-    app."""
+    routes, the route an MCP sign-in comes back to, the instances' routes to their remote MCP
+    servers, what a view's page may load, and the web app."""
 
     def __init__(
         self,
@@ -106,6 +107,7 @@ class HubContractServer:
             self._hub_socket,
             allow_head=False,
         )
+        application.router.add_route("*", "/instances/{instance_id}/mcp/{server}", self._mcp_proxy)
         application.router.add_post("/signals/{routine}", self._aliased_signal)
         application.router.add_post("/lines/{line_id}/signals", self._line_signal)
         application.router.add_post("/channels/{channel_id}/{kind}", self._channel)
@@ -178,6 +180,27 @@ class HubContractServer:
         return await serve_contract(
             request, dispatcher, scopes, max_frame_bytes=HUB_ROUTE_FRAME_BYTES
         )
+
+    async def _mcp_proxy(self, request: web.Request) -> web.StreamResponse:
+        """An instance calls a remote MCP server with the route token the hub gave it for that
+        server, and the hub adds the server's credentials."""
+        try:
+            instance_id = UUID(request.match_info["instance_id"])
+        except ValueError as exc:
+            raise web.HTTPUnauthorized(reason=_UNAUTHORIZED) from exc
+        bearer = request.headers.get("Authorization", "")
+        upstream = self._routing.mcp_upstream(
+            instance_id,
+            request.match_info["server"],
+            bearer.removeprefix("Bearer ") if bearer.startswith("Bearer ") else None,
+        )
+        match upstream:
+            case RouteRefused.UNAUTHENTICATED:
+                raise web.HTTPUnauthorized(reason=_UNAUTHORIZED)
+            case RouteRefused.FORBIDDEN:
+                raise web.HTTPForbidden(reason="the route token opens another route")
+            case _:
+                return await proxied(request, upstream)
 
     async def _channel(self, request: web.Request) -> web.Response:
         """A channel's service calls with what the user sent. Its kind authenticates the call."""

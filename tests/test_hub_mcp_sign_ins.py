@@ -34,21 +34,18 @@ from kinby.contracts import (
     McpServerChoice,
     McpSignInSetup,
     McpSignInStartResult,
-    Scope,
 )
-from kinby.core.errors import McpSignInUnreachable
+from kinby.core.errors import McpSignInPending
 from kinby.core.redaction import REDACTED
-from kinby.hub import Hub, mcp_sign_in_flow
+from kinby.hub import Hub
 from kinby.hub.mcp_sign_in_flow import KEPT, Failed
 from kinby.hub.mcp_sign_ins import CALLBACK_PATH
 from kinby.instance import Serve
 from tests.mcp_oauth_server import OAuthMcpServer, oauth_mcp_server
 from tests.test_hub import FakeControl, finished_operation, hub_at, hub_client, started_instance
 from tests.test_hub_deletion import deleted, previewed
-from tests.test_hub_home_reads import answers, error_code, result_of
 from tests.test_hub_pick_sync import _update
 from tests.test_hub_removal import removed
-from tests.test_hub_routing import control_token
 from tests.test_hub_server import served, url
 from tests.test_hub_setup import setup_of
 
@@ -477,28 +474,13 @@ def test_only_an_admin_session_starts_a_sign_in_or_signs_out(
     asyncio.run(scenario())
 
 
-async def _token(
-    hub: Hub, address: Serve, instance_id: UUID, refused: str | None = None
-) -> dict[str, object]:
-    """Ask the instance's hub route for cockpit's access token, the server having refused
-    *refused*."""
-    (answer,) = await answers(
-        url(address, f"/instances/{instance_id}/hub"),
-        control_token(hub, str(instance_id)),
-        ("mcp_sign_in.token", {"server": "cockpit", "refused": refused}),
-    )
-    return answer
+async def _token(hub: Hub, instance_id: UUID, refused: str | None = None) -> str:
+    """Cockpit's access token, as the hub adds it to a call it carries, the server having
+    refused *refused*."""
+    return await hub.mcp_sign_ins.token(instance_id, "cockpit", refused)
 
 
-def _access_token(answer: dict[str, object]) -> str:
-    token = result_of(answer)["access_token"]
-    assert isinstance(token, str)
-    return token
-
-
-def test_the_instances_hub_route_gives_its_own_sign_ins_access_token_and_no_others(
-    tmp_path, oauth_server: OAuthMcpServer
-):
+def test_the_hub_keeps_each_instances_own_sign_in(tmp_path, oauth_server: OAuthMcpServer):
     async def scenario() -> None:
         hub = _hub(tmp_path)
         alice = await _picked(hub, {"url": oauth_server.url})
@@ -507,14 +489,13 @@ def test_the_instances_hub_route_gives_its_own_sign_ins_access_token_and_no_othe
         async with served(hub) as address:
             await _signed_in(hub, alice, address)
 
-            given = await _token(hub, address, alice)
-            again = await _token(hub, address, alice)
-            refused = await _token(hub, address, bob)
+            given = await _token(hub, alice)
+            again = await _token(hub, alice)
+            with pytest.raises(McpSignInPending):
+                await _token(hub, bob)
 
-        assert Scope.MCP_TOKEN in hub.instance_scopes(alice)
-        assert _access_token(given) in oauth_server.tokens()
-        assert _access_token(again) == _access_token(given)
-        assert error_code(refused) == ErrorCode.MCP_SIGN_IN_PENDING
+        assert given in oauth_server.tokens()
+        assert again == given
 
     asyncio.run(scenario())
 
@@ -528,12 +509,12 @@ def test_the_hub_renews_an_access_token_close_to_expiring_or_one_the_server_refu
         instance_id = await _picked(hub, {"url": oauth_server.url})
         async with served(hub) as address:
             await _signed_in(hub, instance_id, address)
-            first = _access_token(await _token(hub, address, instance_id))
+            first = await _token(hub, instance_id)
             clock.now += timedelta(minutes=58)
-            renewed = _access_token(await _token(hub, address, instance_id))
+            renewed = await _token(hub, instance_id)
             oauth_server.expire()
-            refused = _access_token(await _token(hub, address, instance_id, refused=renewed))
-            stale = _access_token(await _token(hub, address, instance_id, refused=renewed))
+            refused = await _token(hub, instance_id, refused=renewed)
+            stale = await _token(hub, instance_id, refused=renewed)
 
         assert len({first, renewed, refused}) == 3
         assert stale == refused
@@ -551,9 +532,9 @@ def test_a_server_that_takes_its_client_only_by_a_basic_header_signs_in_and_rene
             instance_id = await _picked(hub, {"url": server.url})
             async with served(hub) as address:
                 await _signed_in(hub, instance_id, address)
-                first = _access_token(await _token(hub, address, instance_id))
+                first = await _token(hub, instance_id)
                 server.expire()
-                renewed = _access_token(await _token(hub, address, instance_id, refused=first))
+                renewed = await _token(hub, instance_id, refused=first)
 
         assert renewed != first
         assert await _sign_ins(hub, instance_id) == [
@@ -571,31 +552,17 @@ def test_a_refresh_token_the_server_refuses_sets_the_sign_in_pending(
         instance_id = await _picked(hub, {"url": oauth_server.url})
         async with served(hub) as address:
             await _signed_in(hub, instance_id, address)
-            given = _access_token(await _token(hub, address, instance_id))
+            given = await _token(hub, instance_id)
             oauth_server.revoke()
 
-            refused = await _token(hub, address, instance_id, refused=given)
-            again = await _token(hub, address, instance_id)
+            with pytest.raises(McpSignInPending):
+                await _token(hub, instance_id, refused=given)
+            with pytest.raises(McpSignInPending):
+                await _token(hub, instance_id)
 
-        assert error_code(refused) == ErrorCode.MCP_SIGN_IN_PENDING
-        assert error_code(again) == ErrorCode.MCP_SIGN_IN_PENDING
         assert await _sign_ins(hub, instance_id) == [
             McpSignInSetup(server="cockpit", state=LoginState.PENDING)
         ]
-
-    asyncio.run(scenario())
-
-
-def test_the_hub_route_gives_no_token_for_a_server_the_instance_signs_in_to_nowhere(
-    tmp_path, oauth_server: OAuthMcpServer
-):
-    async def scenario() -> None:
-        hub = _hub(tmp_path)
-        instance_id = (await started_instance(hub_client(hub), hub)).instance_id
-        async with served(hub) as address:
-            unpicked = await _token(hub, address, instance_id)
-
-        assert error_code(unpicked) == ErrorCode.NOT_FOUND
 
     asyncio.run(scenario())
 
@@ -608,14 +575,14 @@ def test_a_sign_in_with_no_refresh_token_gives_its_access_token_until_it_runs_ou
             instance_id = await _picked(hub, {"url": server.url})
             async with served(hub) as address:
                 await _signed_in(hub, instance_id, address)
-                first = _access_token(await _token(hub, address, instance_id))
+                first = await _token(hub, instance_id)
                 clock.now += timedelta(minutes=58)
-                close = _access_token(await _token(hub, address, instance_id))
+                close = await _token(hub, instance_id)
                 clock.now += timedelta(minutes=3)
-                ran_out = await _token(hub, address, instance_id)
+                with pytest.raises(McpSignInPending):
+                    await _token(hub, instance_id)
 
         assert close == first
-        assert error_code(ran_out) == ErrorCode.MCP_SIGN_IN_PENDING
 
     asyncio.run(scenario())
 
@@ -629,19 +596,19 @@ def test_signing_in_again_while_a_renewal_runs_keeps_the_new_sign_in(
         instance_id = await _picked(hub, {"url": oauth_server.url})
         async with served(hub) as address:
             await _signed_in(hub, instance_id, address)
-            given = _access_token(await _token(hub, address, instance_id))
+            given = await _token(hub, instance_id)
             if refused:
                 oauth_server.revoke()
             before = set(oauth_server.tokens())
             refreshing = oauth_server.hold_refreshes()
-            renewal = asyncio.create_task(_token(hub, address, instance_id, refused=given))
+            renewal = asyncio.create_task(_token(hub, instance_id, refused=given))
             assert await asyncio.to_thread(refreshing.wait, 5)
 
             await _signed_in(hub, instance_id, address)
             signed_in_again = set(oauth_server.tokens()) - before
             oauth_server.release_refreshes()
-            await renewal
-            kept = _access_token(await _token(hub, address, instance_id))
+            await asyncio.gather(renewal, return_exceptions=True)
+            kept = await _token(hub, instance_id)
 
         assert kept in signed_in_again
         assert await _sign_ins(hub, instance_id) == [
@@ -662,7 +629,7 @@ def test_every_token_of_a_sign_in_reads_redacted_renewed_and_after_a_restart(
             await _signed_in(hub, instance_id, address)
             signed_in = oauth_server.tokens()
             clock.now += timedelta(minutes=58)
-            await _token(hub, address, instance_id)
+            await _token(hub, instance_id)
         renewed = set(oauth_server.tokens()) - set(signed_in)
         for token in (*signed_in, *renewed):
             assert hub.redaction.scrub(token) == REDACTED, token
@@ -732,28 +699,3 @@ def test_a_failure_an_earlier_hub_kept_unredacted_is_shown_redacted(tmp_path):
         assert hub.mcp_sign_ins.setup(instance_id, "cockpit").detail == f"leaked {REDACTED}"
 
     asyncio.run(scenario())
-
-
-def test_a_renewal_that_cannot_reach_the_server_answers_redacted(
-    tmp_path, oauth_server: OAuthMcpServer, monkeypatch
-):
-    async def unreachable(*args: object) -> None:
-        raise McpSignInUnreachable(f"could not reach https://auth.example/{_LEAKED}")
-
-    async def scenario() -> dict[str, object]:
-        clock = _Clock()
-        hub = _hub(tmp_path, clock=clock)
-        hub.secrets.save("shared", _LEAKED)
-        instance_id = await _picked(hub, {"url": oauth_server.url})
-        async with served(hub) as address:
-            await _signed_in(hub, instance_id, address)
-            clock.now += timedelta(minutes=58)
-            monkeypatch.setattr(mcp_sign_in_flow, "renewed", unreachable)
-            return await _token(hub, address, instance_id)
-
-    answer = asyncio.run(scenario())
-
-    assert error_code(answer) == ErrorCode.INTERNAL
-    error = answer["error"]
-    assert isinstance(error, dict)
-    assert error["message"] == f"could not reach https://auth.example/{REDACTED}"

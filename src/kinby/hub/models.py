@@ -16,6 +16,7 @@ from kinby.contracts import (
     ControlToken,
     DeclaredSetup,
     LifecycleOperationResult,
+    McpServerName,
     RoutineName,
     Scope,
     StorageItem,
@@ -24,6 +25,7 @@ from kinby.contracts import (
 if TYPE_CHECKING:
     from kinby.core.routing import Dispatcher
     from kinby.hub.approvals import RelayedApprovals
+    from kinby.hub.mcp_proxy import McpUpstream, RouteRefused
     from kinby.plugins.routines import SignalConfig
 
 
@@ -140,6 +142,12 @@ class InstanceRouting(Protocol):
 
     def relayed_approvals(self, instance_id: UUID) -> RelayedApprovals:
         """What the hub witnesses on the instance's relay: its approvals and the user's answers."""
+
+    def mcp_upstream(
+        self, instance_id: UUID, server: McpServerName, token: str | None
+    ) -> McpUpstream | RouteRefused:
+        """Where the route token *token* carries the instance's calls to its remote MCP server,
+        with the credentials the hub adds, or why it carries none."""
 
 
 type RuntimeState = Literal["absent", "created", "starting", "running", "stopped", "failed"]

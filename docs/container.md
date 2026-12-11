@@ -65,6 +65,7 @@ The hub serves these routes:
 | `GET /instances/{instance_id}/ws` | One instance's contract, relayed frame for frame to its private `/ws`. A stopped instance answers 503, an unknown one 404. |
 | `POST /instances/{instance_id}/signals/{routine}` | A webhook, forwarded byte for byte. The instance authenticates it and answers it; the hub queues nothing. |
 | `POST /signals/{routine}` | The same, for the instance holding the signal alias. |
+| `/instances/{instance_id}/mcp/{server}` | An instance's calls to one of its remote MCP servers, under the route token `mcp.route` gave it. The hub adds the server's sign-in or the secrets its headers name and streams both ways untouched. A missing, forged or expired token answers 401, one for another instance or server 403. |
 | `/assets`, `/{tail:.*}` | The built web app, with the `index.html` fallback. The hub serves the app the image carries, or the directory `--web-app` names. With neither, these routes are absent. |
 
 The relay reaches an instance's `/ws` only, never its `/control`, so no client that arrives through the hub holds `instance:lifecycle`. Adoption keeps an established webhook URL by claiming the bare signal path:
