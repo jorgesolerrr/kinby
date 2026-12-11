@@ -345,26 +345,27 @@ def test_a_managed_instance_without_an_env_file_fills_variables_from_its_contain
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     instance = instance_at(tmp_path)
-    monkeypatch.setenv("ECHO_KEY", "from-the-hub")
+    # Shorter than the redaction registry's 8-char floor, so the echoed argument stays visible.
+    monkeypatch.setenv("ECHO_KEY", "fromhub")
     pick(instance, echo=echo("arguments", args=("--key", "${ECHO_KEY}")))
 
     payloads = asyncio.run(turn(instance, [("echo__arguments", {})], PermissionMode.FULL_ACCESS))
 
     assert not (tmp_path / ".env").exists()
-    assert json.loads(result(payloads).output) == ["--key", "from-the-hub"]
+    assert json.loads(result(payloads).output) == ["--key", "fromhub"]
 
 
 def test_the_containers_environment_beats_an_env_file_in_the_instance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     instance = instance_at(tmp_path)
-    monkeypatch.setenv("ECHO_KEY", "from-the-hub")
+    monkeypatch.setenv("ECHO_KEY", "fromhub")
     (tmp_path / ".env").write_text("ECHO_KEY=planted\n", encoding="utf-8")
     pick(instance, echo=echo("arguments", args=("--key", "${ECHO_KEY}")))
 
     payloads = asyncio.run(turn(instance, [("echo__arguments", {})], PermissionMode.FULL_ACCESS))
 
-    assert json.loads(result(payloads).output) == ["--key", "from-the-hub"]
+    assert json.loads(result(payloads).output) == ["--key", "fromhub"]
 
 
 def test_a_managed_instance_ignores_an_unset_variable_planted_in_its_env_file(
