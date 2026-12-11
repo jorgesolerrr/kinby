@@ -493,12 +493,13 @@ async def _instance_session(
     model_override: str | None = None,
     clock: Callable[[], datetime] = utc_now,
 ) -> AsyncIterator[ContractClient]:
-    runtime = await boot_instance(instance, model_override=model_override, clock=clock)
-    client = _contract_client_for(runtime.dispatcher)
-    try:
-        yield client
-    finally:
-        await runtime.stop_after_running_routine()
+    async with hub_socket():
+        runtime = await boot_instance(instance, model_override=model_override, clock=clock)
+        client = _contract_client_for(runtime.dispatcher)
+        try:
+            yield client
+        finally:
+            await runtime.stop_after_running_routine()
 
 
 def _repl_on_server(url: str, thread_id: UUID | None) -> int:
@@ -535,7 +536,7 @@ async def _run_instance(
     model_override: str | None = None,
     thread_id: UUID | None = None,
 ) -> int:
-    async with hub_socket(), _instance_session(instance, model_override) as client:
+    async with _instance_session(instance, model_override) as client:
         opened = await _thread_for_session(client, thread_id)
         if isinstance(opened, ErrorEnvelope):
             print(format_error(opened), file=sys.stderr)
