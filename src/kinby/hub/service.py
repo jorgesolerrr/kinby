@@ -3403,7 +3403,11 @@ class Hub:
         for record in self.registry.managed_instances():
             # An unprepared record may be an adoption whose previous runtime still reads its .env.
             if record.prepared:
-                self.instance_secrets.take(record.instance_id, record.path)
+                try:
+                    self.instance_secrets.take(record.instance_id, record.path)
+                except Exception:
+                    # The instance's next container creation tries again and fails on it there.
+                    _logger.exception("Could not move the .env of %s", record.instance_id)
         recovery = await recover_lifecycle(self.registry, self._runtime, self._restore_start)
         self._schedule(self._collect_images())
         self.runs.resume()

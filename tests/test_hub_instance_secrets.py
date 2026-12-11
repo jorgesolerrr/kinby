@@ -10,8 +10,11 @@ import pytest
 
 from kinby.contracts import (
     INSTANCE_ADOPT,
+    INSTANCE_ADOPT_PREVIEW,
     INSTANCE_RECREATE,
     InstanceAdoptCommand,
+    InstanceAdoptPreviewCommand,
+    InstanceAdoptPreviewResult,
     InstanceRecreateCommand,
     LifecycleOperationResult,
     OperationState,
@@ -27,7 +30,7 @@ from tests.test_hub import (
     hub_client,
     instance_environment,
 )
-from tests.test_hub_adoption import CODER_CONTAINER, existing_coder
+from tests.test_hub_adoption import CODER_CONTAINER, GITHUB_TOKEN, adopted, existing_coder
 from tests.test_hub_deletion import deleted, previewed
 from tests.test_hub_removal import removed
 from tests.test_hub_workbenches import created as created_workbench
@@ -202,5 +205,48 @@ def test_a_handoff_whose_drain_fails_leaves_the_secrets_with_the_previous_runtim
         assert (await finished_operation(client, accepted)).state is OperationState.FAILED
         assert (directory / ".env").read_text(encoding="utf-8") == secrets
         assert not hub.instance_secrets.path(accepted.instance_id).exists()
+
+    asyncio.run(scenario())
+
+
+def test_an_adoption_retried_after_the_env_moved_keeps_the_secrets_it_moved(tmp_path):
+    async def scenario() -> None:
+        runtime = FakeRuntime()
+        hub = hub_at(tmp_path / "hub", runtime=runtime, control=FakeControl())
+        directory = existing_coder(runtime, tmp_path / "box" / "coder")
+        client = hub_client(hub)
+        preview = await client.call(
+            INSTANCE_ADOPT_PREVIEW,
+            InstanceAdoptPreviewCommand(path=directory, runtime_id=CODER_CONTAINER),
+        )
+        assert isinstance(preview, InstanceAdoptPreviewResult)
+        # An earlier attempt moved the .env in and stopped before the hub took ownership.
+        hub.instance_secrets.take(preview.instance_id, directory)
+
+        await adopted(client, directory, CODER_CONTAINER)
+
+        assert runtime.created[-1].env["GITHUB_TOKEN"] == GITHUB_TOKEN
+
+    asyncio.run(scenario())
+
+
+def test_an_env_recovery_cannot_read_leaves_the_other_instances_recovering(tmp_path):
+    async def scenario() -> None:
+        runtime = FakeRuntime()
+        hub = hub_at(tmp_path / "hub", runtime=runtime)
+        client = hub_client(hub)
+        unreadable = await created_instance(client, name="alice")
+        readable = await created_instance(client, name="bob")
+        hub.instance_secrets.path(unreadable.instance_id).unlink()
+        (_directory(hub, unreadable.instance_id) / ".env").write_bytes(b"TOKEN='\xff'\n")
+        _leave_legacy_env(hub, readable.instance_id, "PROVIDER_TOKEN='legacy'\n")
+        hub.close()
+
+        reopened = hub_at(tmp_path / "hub", runtime=runtime)
+        await reopened.recover()
+
+        assert (_directory(reopened, unreadable.instance_id) / ".env").exists()
+        assert instance_environment(reopened, readable.instance_id) == {"PROVIDER_TOKEN": "legacy"}
+        reopened.close()
 
     asyncio.run(scenario())

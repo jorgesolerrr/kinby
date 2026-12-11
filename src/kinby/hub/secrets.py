@@ -98,8 +98,10 @@ class InstanceSecrets:
 
     def copy(self, instance_id: UUID, directory: Path) -> None:
         """Hold what the `.env` in the instance's *directory* holds, and nothing held before: an
-        instance being adopted has no secrets here yet but those its previous runtime reads."""
-        self.write(instance_id, _regular_dotenv(directory / ENV_NAME) or {})
+        instance being adopted has no secrets here yet but those its previous runtime reads.
+        Without one, an earlier adoption already moved it here, so what is held stays."""
+        if (values := _regular_dotenv(directory / ENV_NAME)) is not None:
+            self.write(instance_id, values)
 
     def take(self, instance_id: UUID, directory: Path) -> None:
         """Move in the `.env` an older hub left in the instance's *directory*, and leave nothing
