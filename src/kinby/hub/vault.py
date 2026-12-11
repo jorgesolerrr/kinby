@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hmac
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -14,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from pydantic import TypeAdapter
 
 from kinby.contracts import (
@@ -30,6 +31,7 @@ from kinby.core.redaction import SecretRegistry
 from kinby.hub.secrets import replace_protected, write_protected
 
 _TOTP_SECONDS = 30
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,15 @@ class Vault:
         self._redaction = redaction
         self._clock = clock
         for path in directory.glob("*.vault"):
-            self._register(self._opened(path))
+            try:
+                self._register(self._opened(path))
+            except (OSError, InvalidToken, ValueError) as exc:
+                # The error's own text may quote what it decrypted.
+                _logger.warning(
+                    "Could not open %s (%s), so the hub can neither use nor redact what it holds.",
+                    path,
+                    type(exc).__name__,
+                )
 
     def list(self, instance_id: UUID) -> VaultEntryListResult:
         return VaultEntryListResult(

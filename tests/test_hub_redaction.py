@@ -7,7 +7,7 @@ import importlib
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from kinby.cli import main as cli_entrypoint
 from kinby.contracts import (
@@ -287,3 +287,27 @@ def test_kinby_hub_logs_read_redacted_of_the_hubs_secrets(tmp_path, monkeypatch,
     assert _VENDOR_TOKEN not in err
     assert f"argument {REDACTED}" in err
     assert f"RuntimeError: boom {REDACTED}" in err
+
+
+def test_an_unreadable_vault_or_sign_in_file_leaves_the_hub_starting_and_names_the_file(
+    tmp_path, caplog
+):
+    async def scenario() -> UUID:
+        hub = _hub(tmp_path / "hub")
+        instance_id, _ = await _held_everywhere(hub)
+        hub.close()
+        return instance_id
+
+    asyncio.run(scenario())
+    vault = tmp_path / "hub" / "vault" / f"{uuid4()}.vault"
+    vault.write_text("damaged", encoding="utf-8")
+    sign_ins = tmp_path / "hub" / "mcp-sign-ins"
+    sign_ins.mkdir(exist_ok=True)
+    (sign_ins / f"{uuid4()}.mcp-sign-ins").write_text("damaged", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="kinby.hub"):
+        reopened = _hub(tmp_path / "hub")
+
+    assert reopened.redaction.scrub(_VAULT_PASSWORD) == REDACTED
+    assert str(vault) in caplog.text
+    assert f"{sign_ins}/" in caplog.text

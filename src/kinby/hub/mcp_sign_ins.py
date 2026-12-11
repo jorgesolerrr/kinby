@@ -4,6 +4,7 @@ web app, and the sign-ins the hub keeps (ADR 0128)."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
@@ -15,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import aiohttp
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 from kinby.contracts import (
     LoginState,
@@ -32,6 +33,8 @@ from kinby.plugins.mcp import filled
 
 if TYPE_CHECKING:
     from kinby.hub.mcp_sign_in_flow import Failed, SignedIn, SignInFlow
+
+_logger = logging.getLogger(__name__)
 
 #: How long the hub waits on a server it asks whether it needs a sign-in.
 ASK_SECONDS = 10
@@ -128,7 +131,15 @@ class McpSignIns:
         self._last: dict[tuple[UUID, McpServerName], asyncio.Task[None]] = {}
         self._renewing: defaultdict[UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
         for path in directory.glob("*.mcp-sign-ins"):
-            self._register(self._opened(path))
+            try:
+                self._register(self._opened(path))
+            except (OSError, InvalidToken, ValueError) as exc:
+                # The error's own text may quote what it decrypted.
+                _logger.warning(
+                    "Could not open %s (%s), so the hub can neither use nor redact what it holds.",
+                    path,
+                    type(exc).__name__,
+                )
 
     def setup(self, instance_id: UUID, server: McpServerName) -> McpSignInSetup:
         kept = self._read(instance_id).get(server)
