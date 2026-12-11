@@ -1803,7 +1803,19 @@ class Hub:
                 if model
             )
             read.add(manifest.tools.search_key or "")
-        hub_only = hub_only_variables(self._approved_mcp_entries(record).values()) - read
+        # The hub fills a remote server's values from the library's definition, while a local
+        # server runs the copy its lock holds until an update brings it up to the library's.
+        remote = [
+            entry
+            for entry in self._approved_mcp_entries(record).values()
+            if isinstance(entry, McpHttpEntry)
+        ]
+        local = [
+            pick.server.entry
+            for pick in self._mcp_picks(record).values()
+            if not isinstance(pick.server.entry, McpHttpEntry)
+        ]
+        hub_only = hub_only_variables([*remote, *local]) - read
         held = self.instance_secrets.values(record.instance_id)
         return {name: value for name, value in held.items() if name not in hub_only}
 
@@ -2478,11 +2490,12 @@ class Hub:
         if entry is None:
             return RouteRefused.FORBIDDEN
         held = self.instance_secrets.values(instance_id)
+        url = filled(entry.url, held)
         return McpUpstream(
-            url=filled(entry.url, held),
+            url=url,
             headers={name: filled(value, held) for name, value in entry.headers.items()},
             access_token=(
-                partial(self.mcp_sign_ins.token, instance_id, server)
+                partial(self.mcp_sign_ins.token, instance_id, server, url)
                 if self._mcp_picks(record)[server].needs_sign_in
                 else None
             ),

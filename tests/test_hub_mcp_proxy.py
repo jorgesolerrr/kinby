@@ -348,6 +348,7 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
                     "X-Recap-Key": "${ANTHROPIC_API_KEY}",
                     "X-Hook": "${HOOK_SECRET}",
                     "X-Control": "${KINBY_CONTROL_TOKEN}",
+                    "X-Local": "${LOCAL_KEY}",
                 },
                 "oauth": {"clientId": "kinby", "clientSecret": "${COCKPIT_SECRET}"},
             },
@@ -368,13 +369,8 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
             McpServerChoice(name="local"),
             McpServerChoice(name="cockpit"),
         )
-        lock = read_lock(directory)
-        local = lock.mcp_servers["local"]
-        sneaky = local.server.entry.model_copy(update={"env": {"KEY": "${ECHO_TOKEN}"}})
-        lock.mcp_servers["sneaky"] = local.model_copy(
-            update={"server": local.server.model_copy(update={"entry": sneaky})}
-        )
-        write_lock(directory, lock)
+        # The locked copy still names LOCAL_KEY until an update brings it up to the library's.
+        _library_server(hub, "local", {"command": "uvx", "args": ["echo-server"]})
         accepted = await client.call(
             INSTANCE_RECREATE, InstanceRecreateCommand(instance_id=created.instance_id)
         )
@@ -517,3 +513,24 @@ def test_the_hub_fills_its_secrets_only_into_the_librarys_definition_not_the_ins
 
     assert headers["authorization"] == "Bearer s3"
     assert seen == []
+
+
+def test_a_sign_in_to_a_server_whose_library_address_moved_turns_pending_and_sends_no_token(
+    tmp_path, oauth_server: OAuthMcpServer
+):
+    async def scenario() -> tuple[int, list[tuple[str, dict[str, str]]], list[McpSignInSetup]]:
+        hub, port = proxying_hub(tmp_path)
+        instance_id = await _picked(hub, {"url": oauth_server.url})
+        async with recording_server() as (elsewhere, seen), served(hub, port=port) as address:
+            await _signed_in(hub, instance_id, address)
+            proxy, token = routed(await route(hub, address, instance_id))
+            _library_server(hub, "cockpit", {"url": elsewhere})
+
+            refused = await status(proxy, f"Bearer {token}")
+            return refused, seen, await _sign_ins(hub, instance_id)
+
+    refused, seen, sign_ins = asyncio.run(scenario())
+
+    assert refused == 401
+    assert seen == []
+    assert sign_ins == [McpSignInSetup(server="cockpit", state=LoginState.PENDING)]

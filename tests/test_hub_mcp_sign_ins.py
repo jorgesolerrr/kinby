@@ -30,6 +30,7 @@ from kinby.contracts import (
     InstanceSecretsSetCommand,
     LifecycleOperationResult,
     LoginState,
+    McpHttpEntry,
     McpServer,
     McpServerChoice,
     McpSignInSetup,
@@ -477,7 +478,10 @@ def test_only_an_admin_session_starts_a_sign_in_or_signs_out(
 async def _token(hub: Hub, instance_id: UUID, refused: str | None = None) -> str:
     """Cockpit's access token, as the hub adds it to a call it carries, the server having
     refused *refused*."""
-    return await hub.mcp_sign_ins.token(instance_id, "cockpit", refused)
+    server = hub.library.mcp_server("cockpit")
+    assert server is not None
+    assert isinstance(server.entry, McpHttpEntry)
+    return await hub.mcp_sign_ins.token(instance_id, "cockpit", server.entry.url, refused)
 
 
 def test_the_hub_keeps_each_instances_own_sign_in(tmp_path, oauth_server: OAuthMcpServer):
