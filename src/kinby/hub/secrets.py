@@ -96,12 +96,17 @@ class InstanceSecrets:
         """Replace the named secrets and keep the rest."""
         self.write(instance_id, self.values(instance_id) | dict(secrets))
 
-    def copy(self, instance_id: UUID, directory: Path) -> None:
+    def copy(self, instance_id: UUID, directory: Path) -> bool:
         """Hold what the `.env` in the instance's *directory* holds, and nothing held before: an
         instance being adopted has no secrets here yet but those its previous runtime reads.
-        Without one, an earlier adoption already moved it here, so what is held stays."""
+        Without one, an earlier adoption already moved it here, so what is held stays.
+
+        Returns whether a `.env` was copied from *directory*.
+        """
         if (values := _regular_dotenv(directory / ENV_NAME)) is not None:
             self.write(instance_id, values)
+            return True
+        return False
 
     def take(self, instance_id: UUID, directory: Path) -> None:
         """Move in the `.env` an older hub left in the instance's *directory*, and leave nothing
@@ -111,8 +116,8 @@ class InstanceSecrets:
         is deleted unread.
         """
         legacy = directory / ENV_NAME
-        if not self.path(instance_id).exists() and (values := _regular_dotenv(legacy)):
-            self.write(instance_id, values)
+        if not self.path(instance_id).exists():
+            self.write(instance_id, _regular_dotenv(legacy) or {})
         for left in (legacy, staging_path(legacy)):
             with suppress(FileNotFoundError, IsADirectoryError):
                 left.unlink()
@@ -140,7 +145,7 @@ def _regular_dotenv(path: Path) -> dict[str, str] | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        if exc.errno == errno.ELOOP:
+        if exc.errno in (errno.ELOOP, errno.ENXIO):
             return None
         raise
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):

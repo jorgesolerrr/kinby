@@ -3,6 +3,8 @@
 
 import asyncio
 import os
+import socket
+import tempfile
 from pathlib import Path
 from uuid import UUID
 
@@ -11,15 +13,18 @@ import pytest
 from kinby.contracts import (
     INSTANCE_ADOPT,
     INSTANCE_ADOPT_PREVIEW,
+    INSTANCE_CREATE,
     INSTANCE_RECREATE,
+    DrainState,
     InstanceAdoptCommand,
     InstanceAdoptPreviewCommand,
     InstanceAdoptPreviewResult,
+    InstanceCreateCommand,
     InstanceRecreateCommand,
     LifecycleOperationResult,
     OperationState,
 )
-from kinby.hub import Hub
+from kinby.hub import ControlEndpoint, ControlUnreachable, Hub
 from tests.test_hub import (
     FakeControl,
     FakeImages,
@@ -29,9 +34,17 @@ from tests.test_hub import (
     hub_at,
     hub_client,
     instance_environment,
+    prepared,
 )
-from tests.test_hub_adoption import CODER_CONTAINER, GITHUB_TOKEN, adopted, existing_coder
+from tests.test_hub_adoption import (
+    CODER_CONTAINER,
+    GITHUB_TOKEN,
+    OLD_CONTROL_TOKEN,
+    adopted,
+    existing_coder,
+)
 from tests.test_hub_deletion import deleted, previewed
+from tests.test_hub_recovery import CrashingRuntime
 from tests.test_hub_removal import removed
 from tests.test_hub_workbenches import created as created_workbench
 
@@ -150,7 +163,27 @@ def _plant_fifo(env: Path, elsewhere: Path) -> None:
     os.mkfifo(env)
 
 
-@pytest.mark.parametrize("plant", [_plant_link, _plant_directories, _plant_fifo])
+def _plant_socket(env: Path, elsewhere: Path) -> None:
+    # A short symlink keeps the Unix socket path under Linux's 108-byte sun_path cap.
+    with tempfile.TemporaryDirectory(dir="/tmp") as short:
+        link = Path(short) / "d"
+        link.symlink_to(env.parent)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.bind(str(link / env.name))
+
+
+def _plant_empty(env: Path, elsewhere: Path) -> None:
+    env.write_text("# comment only\n", encoding="utf-8")
+
+
+def _plant_missing(env: Path, elsewhere: Path) -> None:
+    return
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [_plant_link, _plant_directories, _plant_fifo, _plant_socket, _plant_empty, _plant_missing],
+)
 def test_recovery_reads_only_a_regular_env_and_survives_anything_else_there(tmp_path, plant):
     async def scenario() -> None:
         runtime = FakeRuntime()
@@ -164,10 +197,21 @@ def test_recovery_reads_only_a_regular_env_and_survives_anything_else_there(tmp_
         reopened = hub_at(tmp_path / "hub", runtime=runtime)
         await asyncio.wait_for(reopened.recover(), timeout=10)
 
+        secrets_path = reopened.instance_secrets.path(created.instance_id)
+        assert secrets_path.exists()
+        assert secrets_path.stat().st_mode & 0o777 == 0o600
         assert instance_environment(reopened, created.instance_id) == {}
-        assert not (_directory(reopened, created.instance_id) / ".env").is_symlink()
+        env_path = _directory(reopened, created.instance_id) / ".env"
+        assert not env_path.is_symlink()
         if elsewhere.exists():
             assert elsewhere.read_text(encoding="utf-8") == "OTHER_TOKEN='elsewhere'\n"
+        # Once migrated, a regular .env written later by the container is deleted unread.
+        if env_path.is_dir():
+            env_path.rmdir()
+        env_path.write_text("PROVIDER_TOKEN='planted'\nLD_PRELOAD='/x.so'\n", encoding="utf-8")
+        await reopened.recover()
+        assert instance_environment(reopened, created.instance_id) == {}
+        assert not env_path.exists()
         reopened.close()
 
     asyncio.run(scenario())
@@ -188,10 +232,17 @@ def test_deleting_a_removed_instance_deletes_its_secrets(tmp_path):
     asyncio.run(scenario())
 
 
+class _LeakingDrainControl(FakeControl):
+    """Fail drain with an error that echoes the adopted instance's secrets."""
+
+    async def drain(self, endpoint: ControlEndpoint, *, force: bool) -> DrainState:
+        raise ControlUnreachable(f"drain failed for {GITHUB_TOKEN} / {OLD_CONTROL_TOKEN}")
+
+
 def test_a_handoff_whose_drain_fails_leaves_the_secrets_with_the_previous_runtime(tmp_path):
     async def scenario() -> None:
         runtime = FakeRuntime()
-        hub = hub_at(tmp_path / "hub", runtime=runtime, control=FakeControl(refuses=True))
+        hub = hub_at(tmp_path / "hub", runtime=runtime, control=_LeakingDrainControl())
         directory = existing_coder(runtime, tmp_path / "box" / "coder")
         client = hub_client(hub)
         secrets = (directory / ".env").read_text(encoding="utf-8")
@@ -202,7 +253,10 @@ def test_a_handoff_whose_drain_fails_leaves_the_secrets_with_the_previous_runtim
         )
         assert isinstance(accepted, LifecycleOperationResult)
 
-        assert (await finished_operation(client, accepted)).state is OperationState.FAILED
+        outcome = await finished_operation(client, accepted)
+        assert outcome.state is OperationState.FAILED
+        assert GITHUB_TOKEN not in outcome.detail
+        assert OLD_CONTROL_TOKEN not in outcome.detail
         assert (directory / ".env").read_text(encoding="utf-8") == secrets
         assert not hub.instance_secrets.path(accepted.instance_id).exists()
 
@@ -226,6 +280,77 @@ def test_an_adoption_retried_after_the_env_moved_keeps_the_secrets_it_moved(tmp_
         await adopted(client, directory, CODER_CONTAINER)
 
         assert runtime.created[-1].env["GITHUB_TOKEN"] == GITHUB_TOKEN
+
+    asyncio.run(scenario())
+
+
+class _CancellingDrainControl(FakeControl):
+    """Cancel mid-drain, the way a killed hub process interrupts an adoption."""
+
+    async def drain(self, endpoint: ControlEndpoint, *, force: bool) -> DrainState:
+        raise asyncio.CancelledError
+
+
+def test_a_failed_or_cancelled_retried_adoption_keeps_secrets_already_moved_to_the_hub(tmp_path):
+    async def scenario() -> None:
+        runtime = FakeRuntime()
+        hub = hub_at(tmp_path / "hub", runtime=runtime, control=FakeControl(refuses=True))
+        directory = existing_coder(runtime, tmp_path / "box" / "coder")
+        client = hub_client(hub)
+        preview = await client.call(
+            INSTANCE_ADOPT_PREVIEW,
+            InstanceAdoptPreviewCommand(path=directory, runtime_id=CODER_CONTAINER),
+        )
+        assert isinstance(preview, InstanceAdoptPreviewResult)
+        hub.instance_secrets.take(preview.instance_id, directory)
+
+        accepted = await client.call(
+            INSTANCE_ADOPT,
+            InstanceAdoptCommand(path=directory, runtime_id=CODER_CONTAINER, relinquished=True),
+        )
+        assert isinstance(accepted, LifecycleOperationResult)
+        assert (await finished_operation(client, accepted)).state is OperationState.FAILED
+        assert instance_environment(hub, preview.instance_id)["GITHUB_TOKEN"] == GITHUB_TOKEN
+        hub.close()
+
+        # Cancellation mid-drain on another retry also keeps the already-moved hub secrets.
+        reopened = hub_at(tmp_path / "hub", runtime=runtime, control=_CancellingDrainControl())
+        reopened_client = hub_client(reopened)
+        retried = await reopened_client.call(
+            INSTANCE_ADOPT,
+            InstanceAdoptCommand(path=directory, runtime_id=CODER_CONTAINER, relinquished=True),
+        )
+        assert isinstance(retried, LifecycleOperationResult)
+        assert (await finished_operation(reopened_client, retried)).state is OperationState.FAILED
+        assert instance_environment(reopened, preview.instance_id)["GITHUB_TOKEN"] == GITHUB_TOKEN
+        reopened.close()
+
+    asyncio.run(scenario())
+
+
+def test_recovery_moves_a_legacy_env_for_a_create_finished_during_recovery(tmp_path):
+    async def scenario() -> None:
+        runtime = CrashingRuntime(after_create=True)
+        hub = hub_at(tmp_path / "hub", runtime=runtime, images=FakeImages())
+        await prepared(hub_client(hub))
+        accepted = await hub_client(hub).call(
+            INSTANCE_CREATE,
+            InstanceCreateCommand(
+                manifest_id="alice", model="openai:gpt-5", secrets={"api_key": "sk-test"}
+            ),
+        )
+        assert isinstance(accepted, LifecycleOperationResult)
+        await asyncio.wait_for(runtime.crashed.wait(), timeout=5)
+        await asyncio.sleep(0)
+        _leave_legacy_env(hub, accepted.instance_id, "PROVIDER_TOKEN='legacy'\n")
+        hub.close()
+
+        reopened = hub_at(tmp_path / "hub", runtime=runtime, images=FakeImages())
+        await reopened.recover()
+
+        assert instance_environment(reopened, accepted.instance_id) == {"PROVIDER_TOKEN": "legacy"}
+        assert list(_directory(reopened, accepted.instance_id).glob(".env*")) == []
+        reopened.close()
 
     asyncio.run(scenario())
 

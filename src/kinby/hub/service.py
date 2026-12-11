@@ -2561,6 +2561,21 @@ class Hub:
         try:
             async with self._locks.setdefault(record.instance_id, asyncio.Lock()):
                 try:
+                    # The previous runtime's drain answers to the control token in its .env.
+                    copied = self.instance_secrets.copy(record.instance_id, record.path)
+                    try:
+                        await self._relinquish(operation_id, record, command)
+                    except Exception as exc:
+                        try:
+                            self._fail(operation_id, record, str(exc) or type(exc).__name__)
+                        finally:
+                            if copied:
+                                self.instance_secrets.delete(record.instance_id)
+                        return
+                    except BaseException:
+                        if copied:
+                            self.instance_secrets.delete(record.instance_id)
+                        raise
                     await self._hand_over(operation_id, record, command)
                 except Exception as exc:
                     self._fail(operation_id, record, str(exc) or type(exc).__name__)
@@ -2580,19 +2595,12 @@ class Hub:
         record: ManagedInstance,
         command: InstanceAdoptCommand,
     ) -> None:
-        """Take the previous runtime down, then bring the same storage up under this hub.
+        """Bring the relinquished storage up under this hub.
 
         Ownership moves in one recorded step, once the previous runtime is down and
         before its container goes. From there on the data is this hub's, so an
         interruption leaves a missing container rather than an unclaimed instance.
         """
-        # The previous runtime's drain answers to the control token in its .env.
-        self.instance_secrets.copy(record.instance_id, record.path)
-        try:
-            await self._relinquish(operation_id, record, command)
-        except BaseException:
-            self.instance_secrets.delete(record.instance_id)
-            raise
         self._record(operation_id, "configure", "Moving its secrets to this hub, with a new token.")
         self.instance_secrets.take(record.instance_id, record.path)
         self.instance_secrets.merge(
@@ -3400,15 +3408,18 @@ class Hub:
         The images nothing refers to go after it, in the background.
         """
         await self._runtime.remove_setup_containers()
-        for record in self.registry.managed_instances():
-            # An unprepared record may be an adoption whose previous runtime still reads its .env.
-            if record.prepared:
-                try:
-                    self.instance_secrets.take(record.instance_id, record.path)
-                except Exception:
-                    # The instance's next container creation tries again and fails on it there.
-                    _logger.exception("Could not move the .env of %s", record.instance_id)
+        # An unprepared record may be an adoption whose previous runtime still reads its .env.
+        prepared = [record for record in self.registry.managed_instances() if record.prepared]
+        self._migrate_secrets(prepared)
         recovery = await recover_lifecycle(self.registry, self._runtime, self._restore_start)
+        migrated = {record.instance_id for record in prepared}
+        self._migrate_secrets(
+            [
+                record
+                for record in self.registry.managed_instances()
+                if record.prepared and record.instance_id not in migrated
+            ]
+        )
         self._schedule(self._collect_images())
         self.runs.resume()
         self.outbox.resume()
@@ -3419,6 +3430,14 @@ class Hub:
         if not self._home_lost(recovery):
             return recovery
         return replace(recovery, home=self._create_home())
+
+    def _migrate_secrets(self, records: Collection[ManagedInstance]) -> None:
+        for record in records:
+            try:
+                self.instance_secrets.take(record.instance_id, record.path)
+            except Exception:
+                # The instance's next container creation tries again and fails on it there.
+                _logger.exception("Could not move the .env of %s", record.instance_id)
 
     def _home_lost(self, recovery: LifecycleRecovery) -> bool:
         """Whether no instance is marked home, or recovery found the marked one's creation never
