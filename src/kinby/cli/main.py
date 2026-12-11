@@ -77,6 +77,7 @@ from kinby.core.events import EventLog
 from kinby.core.pricing import instance_prices, instance_windows
 from kinby.core.prompt import assemble_system_prompt
 from kinby.core.receiver import Receiver
+from kinby.core.redaction import RedactingFormatter, SecretRegistry, container_secrets
 from kinby.core.routing import Dispatcher
 from kinby.core.runtime import boot_instance
 from kinby.core.runtime_lock import InstanceBusyError, runtime_lock
@@ -95,7 +96,7 @@ from kinby.instance import (
     load_instance,
     parse_listen,
 )
-from kinby.instance.layout import WORKSPACE_DIR
+from kinby.instance.layout import STATE_DIR, WORKSPACE_DIR
 from kinby.instance.permissions import load_permissions
 from kinby.instance.recap import load_recap_lens
 from kinby.memory import (
@@ -123,6 +124,15 @@ from kinby.workbench import WorkbenchServer, WorkbenchSteps, prepare_workspace
 if TYPE_CHECKING:
     # The hub pulls in the Docker SDK; only the hub command imports it at runtime.
     from kinby.hub import LifecycleRecovery
+
+
+_LOG_FORMAT = "%(levelname)s %(name)s %(message)s"
+
+
+def _redact_logs(secrets: SecretRegistry) -> None:
+    """Have each line kinby logs read redacted of *secrets*."""
+    for handler in logging.getLogger().handlers:
+        handler.setFormatter(RedactingFormatter(secrets, _LOG_FORMAT))
 
 
 class _CurrentStderr:
@@ -576,14 +586,18 @@ async def _serve_instance(instance: Instance) -> int:
             loop.remove_signal_handler(shutdown_signal)
 
 
-async def _serve_workbench(listen: Serve, token: ControlToken, directory: Path) -> int:
+async def _serve_workbench(
+    listen: Serve, token: ControlToken, directory: Path, secrets: SecretRegistry
+) -> int:
     loop = asyncio.get_running_loop()
     stopping = asyncio.Event()
     shutdown_signals = (signal.SIGINT, signal.SIGTERM)
     for shutdown_signal in shutdown_signals:
         loop.add_signal_handler(shutdown_signal, stopping.set)
     browser = HubBrowser() if lends_a_browser() else None
-    server = WorkbenchServer(listen, token, WorkbenchSteps(directory, browser=browser))
+    server = WorkbenchServer(
+        listen, token, WorkbenchSteps(directory, browser=browser, secrets=secrets)
+    )
     try:
         address = await server.start()
         print(f"listen: {address.host}:{address.port}", flush=True)
@@ -1205,7 +1219,7 @@ def main(
     args = parser.parse_args(arguments)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(levelname)s %(name)s %(message)s",
+        format=_LOG_FORMAT,
         stream=_CurrentStderr(),
         force=True,
     )
@@ -1268,7 +1282,9 @@ def main(
         except subprocess.CalledProcessError:
             print(f"Could not clone {args.workspace_source} into {workspace}.", file=sys.stderr)
             return 1
-        return asyncio.run(_serve_workbench(listen, ControlToken(token), directory))
+        secrets = container_secrets(directory / STATE_DIR)
+        _redact_logs(secrets)
+        return asyncio.run(_serve_workbench(listen, ControlToken(token), directory, secrets))
     try:
         match args.command:
             case "instance" if args.instance_command == "show":
@@ -1294,6 +1310,7 @@ def main(
                 if args.connect:
                     return _repl_on_server(args.connect, thread_id)
                 instance = _load_selected_instance(args, model_override=args.model)
+                _redact_logs(container_secrets(instance.manifest.state_dir))
                 _print_instance(instance)
                 with runtime_lock(instance.manifest.state_dir):
                     return asyncio.run(
@@ -1305,6 +1322,7 @@ def main(
                     )
             case "serve":
                 instance = _load_selected_instance(args)
+                _redact_logs(container_secrets(instance.manifest.state_dir))
                 _print_instance(instance)
                 with runtime_lock(instance.manifest.state_dir):
                     return asyncio.run(_serve_instance(instance))

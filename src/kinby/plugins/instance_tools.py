@@ -294,6 +294,7 @@ def _uv(context: ToolContext, command: str, *arguments: str) -> None:
         cwd=code,
         timeout_seconds=context.instance.manifest.tools.bash_timeout_seconds,
         label=f"uv {command}",
+        redact=context.redact,
         env=env,
     )
     if returncode:
@@ -345,6 +346,7 @@ def _run_code(script: str, arguments: list[str], context: ToolContext) -> str:
         cwd=code,
         timeout_seconds=context.instance.manifest.tools.bash_timeout_seconds,
         label=script,
+        redact=context.redact,
         env=script_environment(context.instance.path),
     )
     return output

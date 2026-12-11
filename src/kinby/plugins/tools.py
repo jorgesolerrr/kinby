@@ -59,6 +59,11 @@ class ToolBroker:
     call: ScriptCall
 
 
+def as_written(text: str) -> str:
+    """*text* unredacted, as a tool's output reads outside a turn, which knows no secrets."""
+    return text
+
+
 @dataclass(frozen=True)
 class ToolContext:
     """Instance-owned values supplied by kinby when a tool runs."""
@@ -84,6 +89,9 @@ class ToolContext:
     browser: BrowserService | None = field(default=None, repr=False)
     #: How the scripts run_code runs call the turn's tools. None outside a turn.
     broker: ToolBroker | None = field(default=None, repr=False)
+    #: Redacts the turn's secrets from output a tool cuts, before it cuts it, so a secret the
+    #: cut runs through is redacted whole.
+    redact: Callable[[str], str] = field(default=as_written, repr=False)
 
     @property
     def workspace(self) -> Path:

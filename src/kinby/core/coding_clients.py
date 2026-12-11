@@ -11,7 +11,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -107,12 +107,14 @@ async def run_coding_client(
     origin: FactoryRunOrigin | None = None,
     attempt: int | None = None,
     transcript: Path | None = None,
+    redact: Callable[[str], str],
 ) -> CodingRun:
     """Run *client* in *workspace* with *prompt* on its input, continuing *resume* if given.
 
     A `kinby` command the client runs finds *instance*, wherever the workspace is, and knows the
     step of the run *origin* names and the *attempt* at it, when a step runs the client. The
-    client's event stream is written to *transcript*, when given.
+    client's event stream is written to *transcript*, when given. The tail of a failed client's
+    error output its summary keeps is cut once *redact* has redacted it.
 
     Claude and agy keep their sessions in *state_dir*, which outlives the container. When Claude no
     longer has *resume*, the prompt runs once more in a new session, and that run is the one
@@ -134,6 +136,7 @@ async def run_coding_client(
         model=model,
         effort=effort,
         transcript=transcript,
+        redact=redact,
     )
     ran, errors = await run(resume)
     if (
@@ -164,6 +167,7 @@ async def _run(
     model: CodingModel | None,
     effort: ReasoningEffort | None,
     transcript: Path | None,
+    redact: Callable[[str], str],
 ) -> tuple[CodingRun, str]:
     """One run of *client*, killed at the event loop's *deadline*, and its error output."""
     held = ExitStack()
@@ -223,7 +227,7 @@ async def _run(
             reason = f"{client} was killed by signal {-code}."
             return _ended(ran, StepEnding.FAILED, reason), errors
         case ProcessExited(returncode=code):
-            tail = errors.strip()[-_ERROR_TAIL:]
+            tail = redact(errors.strip())[-_ERROR_TAIL:]
             reason = f"{client} exited with code {code}.\n{tail}".strip()
             return _ended(ran, StepEnding.FAILED, reason), errors
 
@@ -234,15 +238,27 @@ def signed_in_clients(state_dir: Path) -> tuple[CodingClient, ...]:
     Claude and agy sign in with their token, or keep their credentials where *state_dir* has
     them keep their sessions. Codex keeps them in its home.
     """
-    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    files = credential_files(state_dir)
     credentials = {
         CodingClient.CLAUDE: "CLAUDE_CODE_OAUTH_TOKEN" in os.environ
-        or (state_dir / CLAUDE_DIR / ".credentials.json").is_file(),
-        CodingClient.CODEX: (codex_home / "auth.json").is_file(),
+        or files[CodingClient.CLAUDE].is_file(),
+        CodingClient.CODEX: files[CodingClient.CODEX].is_file(),
         CodingClient.AGY: bool(os.environ.get(_AGY_TOKEN_VARIABLE))
-        or (state_dir / AGY_DIR / _AGY_TOKEN).is_file(),
+        or files[CodingClient.AGY].is_file(),
     }
     return tuple(client for client in CodingClient if credentials[client] and shutil.which(client))
+
+
+def credential_files(state_dir: Path) -> dict[CodingClient, Path]:
+    """Where each coding client keeps the credentials of its subscription login, whether or not
+    it signed in: Claude and agy where *state_dir* has them keep their sessions, Codex in its
+    home."""
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    return {
+        CodingClient.CLAUDE: state_dir / CLAUDE_DIR / ".credentials.json",
+        CodingClient.CODEX: codex_home / "auth.json",
+        CodingClient.AGY: state_dir / AGY_DIR / _AGY_TOKEN,
+    }
 
 
 def own_tokens(run: DelegatedRun, earlier: Iterable[DelegatedRun]) -> DelegatedRun:

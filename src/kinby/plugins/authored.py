@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from pathlib import Path
@@ -26,7 +27,7 @@ from kinby.instance.code import authored_tool_module, code_python, script_enviro
 from kinby.instance.layout import CODE_DIR
 from kinby.plugins.defaults.shell import run_capped
 from kinby.plugins.errors import exception_message
-from kinby.plugins.tools import Tool, ToolContext
+from kinby.plugins.tools import Tool, ToolContext, as_written
 
 #: How long describing one authored tool, which imports its module, may take at turn start.
 LOAD_SECONDS = 60
@@ -75,7 +76,7 @@ def _describe(instance_path: Path, name: str, source: bytes, timeout_seconds: in
         raise ValueError(f"The instance code has no venv yet, so {name} cannot load.")
     with TemporaryDirectory(prefix="kinby-authored-") as exchange:
         exchanged = Path(exchange) / "described.json"
-        _run_child("describe", instance_path, name, source, exchanged, timeout_seconds)
+        _run_child("describe", instance_path, name, source, exchanged, timeout_seconds, as_written)
         return _DESCRIBED.validate_json(exchanged.read_bytes())
 
 
@@ -88,7 +89,14 @@ async def _call(
         exchanged = Path(exchange) / "exchange.json"
         exchanged.write_text(json.dumps(arguments), encoding="utf-8")
         await asyncio.to_thread(
-            _run_child, "call", instance_path, name, source, exchanged, timeout_seconds
+            _run_child,
+            "call",
+            instance_path,
+            name,
+            source,
+            exchanged,
+            timeout_seconds,
+            context.redact,
         )
         return _RESULT.validate_json(exchanged.read_bytes())
 
@@ -100,8 +108,10 @@ def _run_child(
     source: bytes,
     exchanged: Path,
     timeout_seconds: int,
+    redact: Callable[[str], str],
 ) -> None:
-    """Run *command* on the tool *name* of *source*, a copy of its module beside *exchanged*."""
+    """Run *command* on the tool *name* of *source*, a copy of its module beside *exchanged*.
+    What it prints when it fails reads redacted by *redact*."""
     module = exchanged.with_name(f"{name}.py")
     module.write_bytes(source)
     # The child imports kinby from where this process does, ahead of the venv's own packages.
@@ -122,6 +132,7 @@ def _run_child(
         cwd=instance_path / CODE_DIR,
         timeout_seconds=timeout_seconds,
         label=name,
+        redact=redact,
         env=env,
     )
     if returncode:

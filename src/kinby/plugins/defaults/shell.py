@@ -12,6 +12,8 @@ from time import monotonic
 from kinby.plugins import ToolContext, tool
 
 OUTPUT_CAP = 30_000
+#: How far past the cap a stream is read, so a secret the cap cuts through is redacted whole.
+_REDACTION_MARGIN = 4_096
 _DRAIN_SECONDS = 2
 _POLL_SECONDS = 0.1
 
@@ -24,6 +26,7 @@ def bash(command: str, context: ToolContext) -> str:
         cwd=context.workspace,
         timeout_seconds=context.instance.manifest.tools.bash_timeout_seconds,
         label="Bash",
+        redact=context.redact,
     )
     return output
 
@@ -34,9 +37,11 @@ def run_capped(
     cwd: Path,
     timeout_seconds: int,
     label: str,
+    redact: Callable[[str], str],
     env: Mapping[str, str] | None = None,
 ) -> tuple[int, str]:
-    """Run *argv* and return its exit code and its output, led by a nonzero exit code, capped.
+    """Run *argv* and return its exit code and its output, led by a nonzero exit code, capped
+    once *redact* has redacted it.
 
     A run past *timeout_seconds* is killed and raises TimeoutError, which names *label*.
     """
@@ -65,13 +70,13 @@ def run_capped(
         # A background child can hold the pipes open; once they close, its next write fails.
         _read_until(selector, _DRAIN_SECONDS, lambda: not selector.get_map())
     if not exited:
-        output = _capped(_render_output(stdout, stderr))
+        output = _capped(redact(_render_output(stdout, stderr)))
         detail = f"\n{output}" if output else ""
         raise TimeoutError(f"{label} timed out after {timeout_seconds} seconds.{detail}")
     output = _render_output(stdout, stderr)
     if process.returncode:
         output = f"Exit code: {process.returncode}\n{output}"
-    return process.returncode, _capped(output)
+    return process.returncode, _capped(redact(output))
 
 
 def _read_until(selector: BaseSelector, seconds: float, done: Callable[[], bool]) -> bool:
@@ -82,7 +87,7 @@ def _read_until(selector: BaseSelector, seconds: float, done: Callable[[], bool]
             return False
         for key, _ in selector.select(min(remaining, _POLL_SECONDS)):
             if chunk := os.read(key.fd, 8_192):
-                key.data.extend(chunk[: OUTPUT_CAP - len(key.data)])
+                key.data.extend(chunk[: OUTPUT_CAP + _REDACTION_MARGIN - len(key.data)])
             else:
                 selector.unregister(key.fileobj)
     return True

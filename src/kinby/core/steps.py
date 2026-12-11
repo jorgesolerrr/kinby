@@ -205,9 +205,13 @@ def last_message(events: Sequence[Event]) -> str:
 
 
 async def run_commands(
-    commands: Sequence[str], timeout_seconds: int | None, workspace: Path
+    commands: Sequence[str],
+    timeout_seconds: int | None,
+    workspace: Path,
+    redact: Callable[[str], str],
 ) -> StepResult:
-    """Run each command in *workspace* without a shell. The first that exits non-zero fails.
+    """Run each command in *workspace* without a shell. The first that exits non-zero fails,
+    and the tail of its output its summary keeps is cut once *redact* has redacted it.
 
     A command still running when *timeout_seconds* pass is killed with its process tree, and the
     step times out.
@@ -221,7 +225,7 @@ async def run_commands(
                 ending=StepEnding.TIMED_OUT,
                 summary=f"The commands ran past the step's timeout of {timeout_seconds}s.",
             )
-        ended = await _run_command(command, workspace, deadline, timeout_seconds)
+        ended = await _run_command(command, workspace, deadline, timeout_seconds, redact)
         if ended is not None:
             return ended
     return StepResult(ending=StepEnding.CLEAN, summary="Every command exited with code 0.")
@@ -329,8 +333,9 @@ def step_failed(reason: str, ended: StepResult | None = None) -> StepResult:
     )
 
 
-def _read_tail(output: IO[bytes]) -> str:
-    """The last ``_OUTPUT_TAIL`` characters of *output*, read with bounded memory."""
+def _read_tail(output: IO[bytes], redact: Callable[[str], str]) -> str:
+    """The last ``_OUTPUT_TAIL`` characters of *output* once redacted, read with bounded
+    memory."""
     output.seek(0, os.SEEK_END)
     size = output.tell()
     start = max(0, size - _OUTPUT_TAIL_BYTES)
@@ -342,11 +347,15 @@ def _read_tail(output: IO[bytes]) -> str:
         while offset < len(raw) and (raw[offset] & 0xC0) == 0x80:
             offset += 1
         raw = raw[offset:]
-    return raw.decode(errors="replace").strip()[-_OUTPUT_TAIL:]
+    return redact(raw.decode(errors="replace").strip())[-_OUTPUT_TAIL:]
 
 
 async def _run_command(
-    command: str, workspace: Path, deadline: float | None, timeout_seconds: int | None
+    command: str,
+    workspace: Path,
+    deadline: float | None,
+    timeout_seconds: int | None,
+    redact: Callable[[str], str],
 ) -> StepResult | None:
     """Run one command to its end, and return its step result unless it exits with 0."""
     try:
@@ -376,7 +385,7 @@ async def _run_command(
             case ProcessExited(returncode=0):
                 return None
             case ProcessTimedOut():
-                tail = _read_tail(output)
+                tail = _read_tail(output, redact)
                 return StepResult(
                     ending=StepEnding.TIMED_OUT,
                     summary=(
@@ -384,7 +393,7 @@ async def _run_command(
                     ).strip(),
                 )
             case ProcessExited(returncode=code):
-                tail = _read_tail(output)
+                tail = _read_tail(output, redact)
                 return StepResult(
                     ending=StepEnding.FAILED,
                     summary=f'"{command}" exited with code {code}.\n{tail}'.strip(),
