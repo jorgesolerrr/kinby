@@ -39,6 +39,7 @@ from kinby.core.errors import (
     InvalidSetup,
     ManagedInstanceNotFound,
 )
+from kinby.core.redaction import SecretRegistry
 from kinby.hub.models import ChannelNotification, ChannelUser, SentRef
 from kinby.hub.registry import ChannelRecord, HubRegistry, Pairing
 from kinby.hub.secrets import HubSecrets
@@ -166,13 +167,16 @@ class Channels:
         kinds: Mapping[ChannelKindName, type[ChannelKind]],
         public_url: str | None,
         clock: Callable[[], datetime],
+        redaction: SecretRegistry,
     ) -> None:
-        """*public_url* is where a channel's service reaches the hub's public routes."""
+        """*public_url* is where a channel's service reaches the hub's public routes. A secret
+        setting is redacted by *redaction* from the moment it is typed, before it is kept."""
         self._registry = registry
         self._secrets = hub_secrets
         self._kinds = kinds
         self._public_url = public_url
         self._clock = clock
+        self._redaction = redaction
 
     async def kinds(self, command: ChannelKindsCommand) -> ChannelKindsResult:
         return ChannelKindsResult(
@@ -320,6 +324,8 @@ class Channels:
             name: kept.get(str(value), "") if name in secret else value
             for name, value in settings.items()
         }
+        for value in typed.values():
+            self._redaction.register(value.get_secret_value())
         values |= {name: value.get_secret_value() for name, value in typed.items()}
         return kind(values, paired_user)
 
@@ -333,8 +339,9 @@ class Channels:
         try:
             await built.register(f"{self._public_url}/channels/{channel_id}/{kind}")
         except Exception as exc:
+            refusal = self._redaction.scrub(str(exc) or type(exc).__name__)
             raise InvalidSetup(
-                {"kind": f"The service refused the channel's route: {exc or type(exc).__name__}"}
+                {"kind": f"The service refused the channel's route: {refusal}"}
             ) from exc
 
     def _kind(self, record: ChannelRecord) -> type[ChannelKind]:

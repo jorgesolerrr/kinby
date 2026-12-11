@@ -15,12 +15,15 @@ from kinby.contracts import (
     BROWSER_VAULT_EDIT,
     CHANNEL_CREATE,
     CHANNEL_TEST,
+    CHANNEL_UPDATE,
     INSTANCE_CREATE,
     INSTANCE_LOGS,
     INSTANCE_SECRETS_SET,
     Channel,
     ChannelCreateCommand,
     ChannelTestCommand,
+    ChannelUpdateCommand,
+    ErrorEnvelope,
     InstanceCreateCommand,
     InstanceLogsCommand,
     InstanceLogsResult,
@@ -83,8 +86,36 @@ class _LeakyChannel:
         raise ConnectionError(f"https://bots.example/bot{self._token}/send refused")
 
 
+_ROOM_FIELD = SetupField(
+    name="room",
+    label="Room",
+    description="Where the service posts.",
+    kind=SetupFieldKind.CONFIG,
+    type=SetupFieldType.TEXT,
+    required=False,
+    default="general",
+)
+
+
+class _RegisteringChannel(_LeakyChannel):
+    """A channel kind the hub registers with its service, which refuses the route once
+    `refuses` is set with an error that names the token, as a bot API's URL does."""
+
+    setup = ChannelSetup(settings=(_TOKEN_FIELD, _ROOM_FIELD), pairs=False, message_limit=100)
+    refuses = False
+
+    async def register(self, route: str) -> None:
+        if self.refuses:
+            raise ConnectionError(f"https://bots.example/bot{self._token}/setWebhook refused")
+
+
 def _hub(directory: Path, runtime: FakeRuntime | None = None) -> Hub:
-    return hub_at(directory, runtime=runtime, channel_kinds={"leaky": _LeakyChannel})
+    return hub_at(
+        directory,
+        runtime=runtime,
+        channel_kinds={"leaky": _LeakyChannel, "registering": _RegisteringChannel},
+        public_url="https://kinby.example",
+    )
 
 
 async def _held_everywhere(hub: Hub) -> tuple[UUID, str]:
@@ -311,3 +342,39 @@ def test_an_unreadable_vault_or_sign_in_file_leaves_the_hub_starting_and_names_t
     assert reopened.redaction.scrub(_VAULT_PASSWORD) == REDACTED
     assert str(vault) in caplog.text
     assert f"{sign_ins}/" in caplog.text
+
+
+def test_a_channel_route_its_service_refuses_names_no_token(tmp_path, monkeypatch):
+    async def scenario() -> tuple[ErrorEnvelope, ErrorEnvelope]:
+        client = hub_client(_hub(tmp_path / "hub"))
+        channel = await client.call(
+            CHANNEL_CREATE,
+            ChannelCreateCommand(name="bot", kind="registering", secrets={"token": _CHANNEL_TOKEN}),
+        )
+        assert isinstance(channel, Channel), channel
+        monkeypatch.setattr(_RegisteringChannel, "refuses", True)
+        # The stored token builds the kind when only a setting changes.
+        updated = await client.call(
+            CHANNEL_UPDATE,
+            ChannelUpdateCommand(channel_id=channel.channel_id, settings={"room": "ops"}),
+        )
+        created = await client.call(
+            CHANNEL_CREATE,
+            ChannelCreateCommand(
+                name="other", kind="registering", secrets={"token": _ROTATED_SECRET}
+            ),
+        )
+        assert isinstance(updated, ErrorEnvelope), updated
+        assert isinstance(created, ErrorEnvelope), created
+        return updated, created
+
+    updated, created = asyncio.run(scenario())
+
+    assert updated.fields == {
+        "kind": f"The service refused the channel's route: "
+        f"https://bots.example/bot{REDACTED}/setWebhook refused"
+    }
+    assert created.fields == {
+        "kind": f"The service refused the channel's route: "
+        f"https://bots.example/bot{REDACTED}/setWebhook refused"
+    }

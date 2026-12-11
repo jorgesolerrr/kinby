@@ -1042,6 +1042,7 @@ class Hub:
                 installed_kinds() if channel_kinds is None else channel_kinds,
                 public_url,
                 clock,
+                self.redaction,
             )
             self.outbox = Outbox(self.registry, self.channels, public_url, clock, sleep)
             self._clock = clock
