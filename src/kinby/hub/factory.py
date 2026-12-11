@@ -33,7 +33,8 @@ def build_docker_hub(
     registry = HubRegistry(directory)
     client = docker.from_env()
     hub_id = registry.hub_id()
-    runtime = DockerRuntime(hub_id, network=network, client=client)
+    redaction = redaction if redaction is not None else SecretRegistry()
+    runtime = DockerRuntime(hub_id, network=network, client=client, redaction=redaction)
     images = ImagePreparer(
         source_directory,
         registry,

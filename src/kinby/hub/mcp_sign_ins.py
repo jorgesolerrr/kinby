@@ -25,7 +25,7 @@ from kinby.contracts import (
     McpServerName,
     McpSignInSetup,
 )
-from kinby.core.errors import McpSignInFailed, McpSignInPending
+from kinby.core.errors import McpSignInFailed, McpSignInPending, McpSignInUnreachable
 from kinby.core.redaction import SecretRegistry
 from kinby.hub.secrets import replace_protected
 from kinby.instance.skills_lock import LockedMcpServer
@@ -213,7 +213,10 @@ class McpSignIns:
                 expires_at is None or self._clock() < expires_at - ahead
             ):
                 return signed_in.tokens.access_token
-            renewal = await renewed(signed_in, self._clock)
+            try:
+                renewal = await renewed(signed_in, self._clock)
+            except McpSignInUnreachable as exc:
+                raise McpSignInUnreachable(self._redaction.scrub(str(exc))) from exc
             kept = self._read(instance_id)
             # A sign-in or a sign-out while the renewal ran stands.
             if kept.get(server) == signed_in:
@@ -311,7 +314,8 @@ class McpSignIns:
     def _opened(self, path: Path) -> dict[McpServerName, SignedIn | Failed]:
         from kinby.hub.mcp_sign_in_flow import KEPT
 
-        return KEPT.validate_json(self._key().decrypt(path.read_bytes()))
+        # An earlier hub kept a failure's reason as the server or the SDK worded it.
+        return self._scrubbed(KEPT.validate_json(self._key().decrypt(path.read_bytes())))
 
     def _write(self, instance_id: UUID, kept: dict[McpServerName, SignedIn | Failed]) -> None:
         if not kept:
@@ -322,11 +326,24 @@ class McpSignIns:
 
         self._directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         replace_protected(
-            self._path(instance_id), self._key().encrypt(KEPT.dump_json(kept)).decode()
+            self._path(instance_id),
+            self._key().encrypt(KEPT.dump_json(self._scrubbed(kept))).decode(),
         )
 
     def _path(self, instance_id: UUID) -> Path:
         return self._directory / f"{instance_id}.mcp-sign-ins"
+
+    def _scrubbed(
+        self, kept: Mapping[McpServerName, SignedIn | Failed]
+    ) -> dict[McpServerName, SignedIn | Failed]:
+        """*kept* with each failure's reason redacted: one can quote the server's address or the
+        client secret the instance's secrets filled in."""
+        from kinby.hub.mcp_sign_in_flow import Failed
+
+        return {
+            server: Failed(self._redaction.scrub(each.reason)) if isinstance(each, Failed) else each
+            for server, each in kept.items()
+        }
 
     def _register(self, kept: Mapping[McpServerName, SignedIn | Failed]) -> None:
         from kinby.hub.mcp_sign_in_flow import SignedIn

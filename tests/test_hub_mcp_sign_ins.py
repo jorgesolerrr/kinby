@@ -36,8 +36,10 @@ from kinby.contracts import (
     McpSignInStartResult,
     Scope,
 )
+from kinby.core.errors import McpSignInUnreachable
 from kinby.core.redaction import REDACTED
-from kinby.hub import Hub
+from kinby.hub import Hub, mcp_sign_in_flow
+from kinby.hub.mcp_sign_in_flow import KEPT, Failed
 from kinby.hub.mcp_sign_ins import CALLBACK_PATH
 from kinby.instance import Serve
 from tests.mcp_oauth_server import OAuthMcpServer, oauth_mcp_server
@@ -673,3 +675,85 @@ def test_every_token_of_a_sign_in_reads_redacted_renewed_and_after_a_restart(
     assert kept
     for token in kept:
         assert reopened.redaction.scrub(token) == REDACTED, token
+
+
+_LEAKED = "hub-secret-value-1637"
+_VENDOR_TOKEN = "ghp_" + "a" * 36
+
+
+def test_a_failed_sign_ins_reason_is_kept_and_shown_redacted(
+    tmp_path, oauth_server: OAuthMcpServer
+):
+    async def scenario() -> tuple[Hub, UUID]:
+        hub = _hub(tmp_path)
+        hub.secrets.save("shared", _LEAKED)
+        instance_id = await _picked(hub, {"url": oauth_server.url})
+        async with served(hub) as address, aiohttp.ClientSession() as session:
+            started = await _start(hub_client(hub), instance_id, url(address, ""))
+            assert isinstance(started, McpSignInStartResult), started
+            state = _query(started.authorization_url)["state"]
+            await _landed(
+                session,
+                url(
+                    address,
+                    f"{CALLBACK_PATH}?state={state}&error=access_denied"
+                    f"&error_description=no+{_LEAKED}+{_VENDOR_TOKEN}",
+                ),
+            )
+        assert await _sign_ins(hub, instance_id) == [
+            McpSignInSetup(
+                server="cockpit",
+                state=LoginState.FAILED,
+                detail=f"The server refused the sign-in: no {REDACTED} {REDACTED}",
+            )
+        ]
+        return hub, instance_id
+
+    hub, instance_id = asyncio.run(scenario())
+
+    kept = hub.vault.key().decrypt(
+        (hub.directory / "mcp-sign-ins" / f"{instance_id}.mcp-sign-ins").read_bytes()
+    )
+    assert _LEAKED.encode() not in kept
+    assert _VENDOR_TOKEN.encode() not in kept
+
+
+def test_a_failure_an_earlier_hub_kept_unredacted_is_shown_redacted(tmp_path):
+    async def scenario() -> None:
+        hub = _hub(tmp_path)
+        hub.secrets.save("shared", _LEAKED)
+        instance_id = await _picked(hub, {"url": "http://127.0.0.1:9/mcp"})
+        folder = hub.directory / "mcp-sign-ins"
+        folder.mkdir(exist_ok=True)
+        (folder / f"{instance_id}.mcp-sign-ins").write_bytes(
+            hub.vault.key().encrypt(KEPT.dump_json({"cockpit": Failed(f"leaked {_LEAKED}")}))
+        )
+
+        assert hub.mcp_sign_ins.setup(instance_id, "cockpit").detail == f"leaked {REDACTED}"
+
+    asyncio.run(scenario())
+
+
+def test_a_renewal_that_cannot_reach_the_server_answers_redacted(
+    tmp_path, oauth_server: OAuthMcpServer, monkeypatch
+):
+    async def unreachable(*args: object) -> None:
+        raise McpSignInUnreachable(f"could not reach https://auth.example/{_LEAKED}")
+
+    async def scenario() -> dict[str, object]:
+        clock = _Clock()
+        hub = _hub(tmp_path, clock=clock)
+        hub.secrets.save("shared", _LEAKED)
+        instance_id = await _picked(hub, {"url": oauth_server.url})
+        async with served(hub) as address:
+            await _signed_in(hub, instance_id, address)
+            clock.now += timedelta(minutes=58)
+            monkeypatch.setattr(mcp_sign_in_flow, "renewed", unreachable)
+            return await _token(hub, address, instance_id)
+
+    answer = asyncio.run(scenario())
+
+    assert error_code(answer) == ErrorCode.INTERNAL
+    error = answer["error"]
+    assert isinstance(error, dict)
+    assert error["message"] == f"could not reach https://auth.example/{REDACTED}"

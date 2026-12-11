@@ -18,6 +18,7 @@ from docker.types import Mount
 
 import docker
 from kinby.contracts import ContainerOwner, DeclaredSetup, StorageItem, StorageKind
+from kinby.core.redaction import SecretRegistry
 from kinby.hub.browser_service import LAUNCH_OPTIONS
 from kinby.hub.browser_service import PORT as BROWSER_PORT
 from kinby.hub.models import (
@@ -150,7 +151,8 @@ class DockerImageBackend:
 
 
 class DockerRuntime:
-    """Manage labeled instance containers without exposing Docker identities upward."""
+    """Manage labeled instance containers without exposing Docker identities upward. Container
+    logs come back redacted by *redaction*."""
 
     def __init__(
         self,
@@ -158,11 +160,13 @@ class DockerRuntime:
         *,
         network: str,
         client: docker.DockerClient | None = None,
+        redaction: SecretRegistry | None = None,
     ) -> None:
         self._hub_id = hub_id
         self._network = network
         self._client = client or docker.from_env()
         self._network_lock = asyncio.Lock()
+        self._redaction = redaction if redaction is not None else SecretRegistry()
 
     async def create(self, spec: InstanceSpec) -> None:
         """Mount exactly the storage inventory the hub recorded, and nothing it did not."""
@@ -388,7 +392,8 @@ class DockerRuntime:
         output = await asyncio.to_thread(
             container.logs, stdout=True, stderr=True, tail=selected_tail
         )
-        yield cast(bytes, output)
+        text = cast(bytes, output).decode(errors="replace")
+        yield self._redaction.scrub(text).encode()
 
     async def list(self) -> Sequence[str]:
         containers = await asyncio.to_thread(
