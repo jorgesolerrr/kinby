@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
@@ -425,17 +426,19 @@ async def hub_socket() -> AsyncIterator[None]:
         yield
         return
     with TemporaryDirectory(prefix="kinby-") as directory:
-        path = os.path.join(directory, "hub.sock")
+        path = Path(directory) / "hub.sock"
         server = await asyncio.start_unix_server(
             partial(_relay, token, reads), path, limit=HUB_ROUTE_FRAME_BYTES
         )
-        os.chmod(path, 0o600)
-        os.environ[HUB_SOCKET_VARIABLE] = path
         try:
-            async with server:
-                yield
+            path.chmod(0o600)
+            os.environ[HUB_SOCKET_VARIABLE] = str(path)
+            yield
         finally:
             os.environ.pop(HUB_SOCKET_VARIABLE, None)
+            server.close()
+            server.close_clients()
+            await server.wait_closed()
 
 
 async def _relay(
@@ -445,6 +448,8 @@ async def _relay(
     *token*, or the refusal of any other call. A hub that cannot be reached closes it unanswered."""
     try:
         line = await reader.readline()
+        if not line:
+            return
         try:
             call = CallFrame.model_validate_json(line)
         except ValidationError:

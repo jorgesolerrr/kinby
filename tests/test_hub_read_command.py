@@ -73,6 +73,40 @@ def test_hub_read_in_a_child_process_reaches_the_hub_through_the_runtimes_socket
     assert HUB_SOCKET_VARIABLE not in os.environ
 
 
+def test_hub_socket_exits_promptly_when_a_client_stays_connected_without_sending(
+    tmp_path, monkeypatch
+):
+    async def scenario() -> bytes:
+        accepted = asyncio.Event()
+        start_unix_server = asyncio.start_unix_server
+
+        async def observe_accept(callback, *args, **kwargs):
+            async def observed(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                accepted.set()
+                await callback(reader, writer)
+
+            return await start_unix_server(observed, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "start_unix_server", observe_accept)
+        async with home_hub(tmp_path) as hub:
+            as_home(monkeypatch, hub)
+            writer = None
+            try:
+                async with asyncio.timeout(2.0):
+                    async with hub_socket():
+                        reader, writer = await asyncio.open_unix_connection(
+                            os.environ[HUB_SOCKET_VARIABLE]
+                        )
+                        await accepted.wait()
+                    return await reader.readline()
+            finally:
+                if writer is not None:
+                    writer.close()
+
+    assert asyncio.run(scenario()) == b""
+    assert HUB_SOCKET_VARIABLE not in os.environ
+
+
 @pytest.mark.parametrize(
     ("method", "params"),
     [

@@ -1,5 +1,7 @@
 import asyncio
 import json
+import os
+import signal
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -11,14 +13,15 @@ import pytest
 from kinby.cli import main
 from kinby.contracts import INSTANCE_LIST, ErrorCode, MemoryRecalled
 from kinby.core.runtime_lock import runtime_lock
-from kinby.instance import Instance, init_instance, load_instance
+from kinby.instance import Instance, Serve, init_instance, load_instance
 from kinby.instance.database import open_database
 from kinby.instance.layout import MEMORY_SEARCH_NAME
 from kinby.memory import Episode, Fact, GraphStore, NodeId, RecappedTurn, memory_tools
 from kinby.memory.facade import RecappedRun
 from kinby.memory.tools import hits_json, open_memory
 from kinby.plugins import ToolContext
-from kinby.plugins.hub import HubRefused, call_hub, hub_socket
+from kinby.plugins.hub import HUB_SOCKET_VARIABLE, HubRefused, call_hub, hub_socket
+from kinby.workbench import WorkbenchServer
 from tests.test_hub_factories import write_factory
 from tests.test_hub_line_intake import Owned, _started_workbench, owned
 from tests.test_hub_read_command import kinby_in_a_child
@@ -266,6 +269,34 @@ def test_a_workbenchs_socket_refuses_a_hub_read(
                 return refused.value
 
     assert asyncio.run(scenario()).error.code is ErrorCode.PERMISSION_DENIED
+
+
+def test_workbench_keeps_the_hub_socket_open_until_the_server_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KINBY_INSTANCE", str(tmp_path))
+    monkeypatch.setenv("KINBY_CONTROL_TOKEN", "ctl")
+    monkeypatch.setenv("KINBY_HUB_URL", "ws://127.0.0.1:1/route")
+    monkeypatch.setenv("KINBY_HUB_SCOPES", "workbench:memory")
+    seen_during_stop: list[tuple[str | None, bool]] = []
+
+    async def start_then_stop(_self: WorkbenchServer) -> Serve:
+        signal.raise_signal(signal.SIGTERM)
+        return Serve("127.0.0.1", 8787)
+
+    async def record_socket_and_stop(_self: WorkbenchServer) -> None:
+        socket = os.environ.get(HUB_SOCKET_VARIABLE)
+        seen_during_stop.append((socket, bool(socket and Path(socket).exists())))
+
+    monkeypatch.setattr(WorkbenchServer, "start", start_then_stop)
+    monkeypatch.setattr(WorkbenchServer, "stop", record_socket_and_stop)
+
+    assert main(["workbench", "--listen", "127.0.0.1:8787"]) == 0
+    assert len(seen_during_stop) == 1
+    socket, existed = seen_during_stop[0]
+    assert socket is not None and existed
+    assert HUB_SOCKET_VARIABLE not in os.environ
+    assert not Path(socket).exists()
 
 
 @pytest.mark.usefixtures("chores")

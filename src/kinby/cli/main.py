@@ -591,25 +591,25 @@ async def _serve_instance(instance: Instance) -> int:
 async def _serve_workbench(
     listen: Serve, token: ControlToken, directory: Path, secrets: SecretRegistry
 ) -> int:
-    loop = asyncio.get_running_loop()
-    stopping = asyncio.Event()
-    shutdown_signals = (signal.SIGINT, signal.SIGTERM)
-    for shutdown_signal in shutdown_signals:
-        loop.add_signal_handler(shutdown_signal, stopping.set)
-    browser = HubBrowser() if lends_a_browser() else None
-    server = WorkbenchServer(
-        listen, token, WorkbenchSteps(directory, browser=browser, secrets=secrets)
-    )
-    try:
-        async with hub_socket():
+    async with hub_socket():
+        loop = asyncio.get_running_loop()
+        stopping = asyncio.Event()
+        shutdown_signals = (signal.SIGINT, signal.SIGTERM)
+        for shutdown_signal in shutdown_signals:
+            loop.add_signal_handler(shutdown_signal, stopping.set)
+        browser = HubBrowser() if lends_a_browser() else None
+        server = WorkbenchServer(
+            listen, token, WorkbenchSteps(directory, browser=browser, secrets=secrets)
+        )
+        try:
             address = await server.start()
             print(f"listen: {address.host}:{address.port}", flush=True)
             await stopping.wait()
-        return 0
-    finally:
-        await server.stop()
-        for shutdown_signal in shutdown_signals:
-            loop.remove_signal_handler(shutdown_signal)
+            return 0
+        finally:
+            await server.stop()
+            for shutdown_signal in shutdown_signals:
+                loop.remove_signal_handler(shutdown_signal)
 
 
 async def _run_hub(
