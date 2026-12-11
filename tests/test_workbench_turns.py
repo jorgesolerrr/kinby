@@ -45,7 +45,14 @@ from tests.test_hub_routing import control_token
 from tests.test_hub_workbench_memory import CHORES, _lessons
 from tests.test_hub_workbench_memory import _run as _hub_run
 from tests.test_views import DATA, PAGE
-from tests.test_workbench_steps import CHECK, CLAUDE_STREAM, streaming, stub_client
+from tests.test_workbench_steps import (
+    CHECK,
+    CLAUDE_STREAM,
+    UNDECLARED,
+    declare_secrets,
+    streaming,
+    stub_client,
+)
 from tests.test_workbench_workspace import _seed
 
 type Decision = Literal[ApprovalDecision.APPROVE, ApprovalDecision.DENY]
@@ -241,6 +248,33 @@ def test_a_kinby_turns_tools_reach_nothing_outside_the_runs_folder(tmp_path):
     assert "outside the workspace" in _tool_output(read)
     assert asked.ending is StepEnding.ASKED
     assert len(cat.calls) == 1
+
+
+def test_bash_in_a_kinby_agent_step_gets_the_secrets_its_factory_requires_and_no_other_secret(
+    tmp_path, monkeypatch
+):
+    declare_secrets(tmp_path)
+    for name in (*UNDECLARED, "GH_TOKEN"):
+        monkeypatch.setenv(name, "s")
+    model = TurnModel(
+        _calling("bash", command="env | cut -d= -f1"), AIMessageChunk(content="Done.")
+    )
+    run_id = uuid4()
+    asked = _run(tmp_path, model, run_id=run_id)
+    assert asked.ask is not None
+    answer = AnsweredAsk(ask=asked.ask, answer=StepAnswer(decision=ApprovalDecision.APPROVE))
+
+    _run(
+        tmp_path,
+        model,
+        run_id=run_id,
+        step=STEP.model_copy(update={"answered": answer}),
+        attempt=2,
+    )
+
+    seen = set(_tool_output(model).split())
+    assert "GH_TOKEN" in seen
+    assert seen.isdisjoint(UNDECLARED)
 
 
 def test_a_failed_kinby_turns_attempt_spends_what_its_model_calls_cost(tmp_path):

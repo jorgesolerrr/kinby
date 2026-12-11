@@ -1,5 +1,7 @@
 import asyncio
 import json
+import os
+import signal
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -9,17 +11,20 @@ from uuid import UUID, uuid4
 import pytest
 
 from kinby.cli import main
-from kinby.contracts import MemoryRecalled
+from kinby.contracts import INSTANCE_LIST, ErrorCode, MemoryRecalled
 from kinby.core.runtime_lock import runtime_lock
-from kinby.instance import Instance, init_instance, load_instance
+from kinby.instance import Instance, Serve, init_instance, load_instance
 from kinby.instance.database import open_database
 from kinby.instance.layout import MEMORY_SEARCH_NAME
 from kinby.memory import Episode, Fact, GraphStore, NodeId, RecappedTurn, memory_tools
 from kinby.memory.facade import RecappedRun
 from kinby.memory.tools import hits_json, open_memory
 from kinby.plugins import ToolContext
+from kinby.plugins.hub import HUB_SOCKET_VARIABLE, HubRefused, call_hub, hub_socket
+from kinby.workbench import WorkbenchServer
 from tests.test_hub_factories import write_factory
 from tests.test_hub_line_intake import Owned, _started_workbench, owned
+from tests.test_hub_read_command import kinby_in_a_child
 from tests.test_hub_routing import control_token
 from tests.test_hub_workbench_memory import CHORES, _lessons, _run
 
@@ -228,6 +233,70 @@ def test_on_a_workbench_memory_commands_read_the_line_owners_memory_through_the_
     assert {hit["node"] for hit in searched} == {lessons["cec-backend"], lessons[None]}
     assert opened == json.loads(open_memory(owner, lessons[None]))
     assert episode == json.loads(open_memory(owner, _RUN_EPISODE.node))
+
+
+@pytest.mark.usefixtures("chores")
+def test_on_a_workbench_memory_commands_in_a_child_process_read_through_the_servers_socket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> tuple[NodeId, tuple[int | None, str, str], tuple[int | None, str, str]]:
+        async with owned(tmp_path, monkeypatch) as hub:
+            [lesson] = _lessons(hub.instance, None).values()
+            await _on_workbench(hub, monkeypatch)
+            async with hub_socket():
+                searched = await kinby_in_a_child("memory", "search", "install")
+                opened = await kinby_in_a_child("memory", "open", lesson)
+            return lesson, searched, opened
+
+    lesson, (searched, found, _), (opened, body, _) = asyncio.run(scenario())
+
+    assert (searched, opened) == (0, 0)
+    assert [hit["node"] for hit in json.loads(found)] == [lesson]
+    assert json.loads(body)["node"] == lesson
+
+
+@pytest.mark.usefixtures("chores")
+def test_a_workbenchs_socket_refuses_a_hub_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> HubRefused:
+        async with owned(tmp_path, monkeypatch) as hub:
+            await _on_workbench(hub, monkeypatch)
+            async with hub_socket():
+                monkeypatch.delenv("KINBY_CONTROL_TOKEN")
+                with pytest.raises(HubRefused) as refused:
+                    await call_hub(INSTANCE_LIST.name, {}, "the read")
+                return refused.value
+
+    assert asyncio.run(scenario()).error.code is ErrorCode.PERMISSION_DENIED
+
+
+def test_workbench_keeps_the_hub_socket_open_until_the_server_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KINBY_INSTANCE", str(tmp_path))
+    monkeypatch.setenv("KINBY_CONTROL_TOKEN", "ctl")
+    monkeypatch.setenv("KINBY_HUB_URL", "ws://127.0.0.1:1/route")
+    monkeypatch.setenv("KINBY_HUB_SCOPES", "workbench:memory")
+    seen_during_stop: list[tuple[str | None, bool]] = []
+
+    async def start_then_stop(_self: WorkbenchServer) -> Serve:
+        signal.raise_signal(signal.SIGTERM)
+        return Serve("127.0.0.1", 8787)
+
+    async def record_socket_and_stop(_self: WorkbenchServer) -> None:
+        socket = os.environ.get(HUB_SOCKET_VARIABLE)
+        seen_during_stop.append((socket, bool(socket and Path(socket).exists())))
+
+    monkeypatch.setattr(WorkbenchServer, "start", start_then_stop)
+    monkeypatch.setattr(WorkbenchServer, "stop", record_socket_and_stop)
+
+    assert main(["workbench", "--listen", "127.0.0.1:8787"]) == 0
+    assert len(seen_during_stop) == 1
+    socket, existed = seen_during_stop[0]
+    assert socket is not None and existed
+    assert HUB_SOCKET_VARIABLE not in os.environ
+    assert not Path(socket).exists()
 
 
 @pytest.mark.usefixtures("chores")

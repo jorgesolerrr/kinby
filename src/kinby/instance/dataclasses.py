@@ -102,6 +102,9 @@ class Tools:
     groups: Mapping[BuiltInToolGroup, ToolStates] = field(default_factory=dict)
     search: SearchBackend = SearchBackend.BRAVE
     bash_timeout_seconds: int = 120
+    #: The variables named like secrets bash passes on: on a workbench, the ones the factory of
+    #: the step requires. An instance's bash passes none.
+    bash_secrets: tuple[str, ...] = ()
 
     def states(self, group: BuiltInToolGroup) -> ToolStates:
         return self.groups.get(group, ToolStates(ToolState.LOADED))

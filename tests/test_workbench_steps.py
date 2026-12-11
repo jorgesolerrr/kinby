@@ -42,6 +42,7 @@ from kinby.contracts import (
     UsageSource,
 )
 from kinby.core.errors import IntakeFailed
+from kinby.instance.code import SECRET_NAME
 from kinby.workbench import WorkbenchSteps, prepare_workspace
 from tests.test_hub_factories import write_factory
 from tests.test_workbench_workspace import _seed
@@ -79,6 +80,35 @@ def refused(end: StepEnd) -> None:
 async def silent(end: StepEnd) -> None:
     return None
 """
+
+
+#: The secrets of the workbench that no factory declares: its control token, and the secret an
+#: intake's deliveries are signed with.
+UNDECLARED = ("KINBY_CONTROL_TOKEN", "GITHUB_WEBHOOK_SECRET")
+
+
+def declare_secrets(tmp_path: Path) -> None:
+    """Have the tickets factory require a GitHub token, Claude's token and Anthropic's key."""
+    folder = tmp_path / "factories" / "tickets"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "factory.yaml").write_text(
+        """\
+name: tickets
+requires:
+  secrets:
+    - { name: GH_TOKEN, label: GitHub token, description: Pushes., type: text, required: true }
+    - name: CLAUDE_CODE_OAUTH_TOKEN
+      label: Claude token
+      description: Signs Claude in.
+      type: text
+      required: true
+    - { name: ANTHROPIC_API_KEY, label: API key, description: Bills., type: text, required: true }
+work_item: { issue: int }
+steps:
+  - { id: implement, kind: command, run: ["true"] }
+""",
+        encoding="utf-8",
+    )
 
 
 def _workbench(tmp_path: Path, source: str | None) -> WorkbenchSteps:
@@ -372,6 +402,23 @@ def test_a_command_step_runs_each_command_without_a_shell(tmp_path):
     assert result.ending is StepEnding.CLEAN
     assert (_run_folder(tmp_path, run_id) / "made").is_file()
     assert not (_run_folder(tmp_path, run_id) / "redirected").exists()
+
+
+def test_a_command_step_runs_with_the_secrets_its_factory_requires_and_no_other_secret(
+    tmp_path, monkeypatch
+):
+    declare_secrets(tmp_path)
+    for name in (*UNDECLARED, "GH_TOKEN", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(name, "s")
+    workbench = _workbench(tmp_path, None)
+    run_id = uuid4()
+    step = CommandStepRun(run=["sh -c 'env | cut -d= -f1 > seen'"])
+
+    asyncio.run(workbench.run(_command(run_id, step, PLAIN)))
+
+    seen = set((_run_folder(tmp_path, run_id) / "seen").read_text().split())
+    assert {"GH_TOKEN", "ANTHROPIC_API_KEY"} <= seen
+    assert seen.isdisjoint(UNDECLARED)
 
 
 def test_a_command_step_fails_at_the_first_failing_command_and_names_it_with_its_outputs_tail(
@@ -1092,15 +1139,15 @@ def stub_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, then
     calls = tmp_path / f"{name}.calls"
     executable = tmp_path / "bin" / name
     executable.parent.mkdir(exist_ok=True)
-    secrets = (*API_KEYS, "ANTIGRAVITY_OAUTH_TOKEN")
     executable.write_text(
         f"#!{sys.executable}\n"
-        "import json, os, sys, time\n"
+        "import json, os, re, sys, time\n"
         "from pathlib import Path\n"
         f"token = Path.home() / {str(AGY_TOKEN)!r}\n"
         f"with open({str(calls)!r}, 'a') as calls:\n"
         "    json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'stdin': sys.stdin.read(),\n"
-        f"               'secrets': [name for name in {secrets!r} if name in os.environ],\n"
+        f"               'secrets': sorted(name for name in os.environ\n"
+        f"                                 if re.search({SECRET_NAME.pattern!r}, name, re.I)),\n"
         "               'agy_token': token.read_text() if token.is_file() else None,\n"
         "               'config_dir': os.environ.get('CLAUDE_CONFIG_DIR'),\n"
         "               'no_background':\n"
@@ -1118,6 +1165,7 @@ def stub_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, then
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     for variable in API_KEYS:
         monkeypatch.setenv(variable, "sk-test")
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", raising=False)
     monkeypatch.delenv("BASH_MAX_TIMEOUT_MS", raising=False)
@@ -1137,7 +1185,7 @@ class ClientCall:
     argv: list[str]
     cwd: str
     stdin: str
-    #: The API keys and agy's token variable the client saw.
+    #: The variables named like secrets the client saw, sorted.
     secrets: list[str]
     #: The token agy found in its home, when there was one.
     agy_token: str | None
@@ -1211,7 +1259,12 @@ def test_an_agent_step_tells_its_coding_client_how_to_search_the_owners_memory_f
     assert "kinby memory search <query>" in called.stdin
     assert "kinby memory open <node>" in called.stdin
     assert "the owner of your run's line" in called.stdin
-    session = route | {"KINBY_RUN": str(run_id), "KINBY_STEP": IMPLEMENT.kind, "KINBY_ATTEMPT": "2"}
+    session = route | {
+        "KINBY_CONTROL_TOKEN": None,
+        "KINBY_RUN": str(run_id),
+        "KINBY_STEP": IMPLEMENT.kind,
+        "KINBY_ATTEMPT": "2",
+    }
     assert {name: called.kinby.get(name) for name in session} == session
 
 
@@ -1299,14 +1352,13 @@ def test_an_agent_step_the_plan_refused_ends_limited_until_its_window_resets(
 
 
 @pytest.mark.parametrize(
-    ("step", "stream", "session", "arguments", "kept", "config_dir"),
+    ("step", "stream", "session", "arguments", "config_dir"),
     [
         (
             IMPLEMENT,
             CLAUDE_STREAM,
             "claude-1",
             ["-p", "--permission-mode", "acceptEdits"],
-            ["OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY"],
             "claude",
         ),
         (
@@ -1314,7 +1366,6 @@ def test_an_agent_step_the_plan_refused_ends_limited_until_its_window_resets(
             CODEX_STREAM,
             "codex-1",
             ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox"],
-            ["ANTHROPIC_API_KEY", "GEMINI_API_KEY"],
             None,
         ),
         (
@@ -1328,14 +1379,13 @@ def test_an_agent_step_the_plan_refused_ends_limited_until_its_window_resets(
                 "stream-json",
                 "--dangerously-skip-permissions",
             ],
-            ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"],
             None,
         ),
     ],
     ids=["claude", "codex", "agy"],
 )
 def test_an_agent_step_runs_each_coding_client_on_its_login_and_keeps_its_session(
-    tmp_path, monkeypatch, step, stream, session, arguments, kept, config_dir
+    tmp_path, monkeypatch, step, stream, session, arguments, config_dir
 ):
     workbench = _workbench(tmp_path, None)
     calls = stub_client(tmp_path, monkeypatch, step.client, streaming(stream))
@@ -1349,8 +1399,32 @@ def test_an_agent_step_runs_each_coding_client_on_its_login_and_keeps_its_sessio
     )
     assert called.argv[: len(arguments)] == arguments
     assert called.cwd == str(_run_folder(tmp_path, run_id))
-    assert called.secrets == kept
+    assert called.secrets == []
     assert called.config_dir == (config_dir and str(tmp_path / "workbench" / ".state" / config_dir))
+
+
+@pytest.mark.parametrize(
+    ("step", "stream", "seen"),
+    [
+        (IMPLEMENT, CLAUDE_STREAM, ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN"]),
+        (CODEX_IMPLEMENT, CODEX_STREAM, ["GH_TOKEN"]),
+        (AGY_IMPLEMENT, AGY_STREAM, ["GH_TOKEN"]),
+    ],
+    ids=["claude", "codex", "agy"],
+)
+def test_a_coding_client_gets_the_factorys_secrets_and_its_own_token_and_no_other_secret(
+    tmp_path, monkeypatch, step, stream, seen
+):
+    declare_secrets(tmp_path)
+    workbench = _workbench(tmp_path, None)
+    calls = stub_client(tmp_path, monkeypatch, step.client, streaming(stream))
+    for name in (*UNDECLARED, "GH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.setenv(name, "s")
+
+    asyncio.run(workbench.run(_command(uuid4(), step, PLAIN)))
+
+    [called] = recorded_calls(calls)
+    assert called.secrets == seen
 
 
 @pytest.mark.parametrize(

@@ -11,13 +11,14 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
+from typing import IO
 
 from kinby.contracts import (
     CodingClient,
@@ -31,6 +32,7 @@ from kinby.contracts import (
     TokenTotals,
     UsageSource,
 )
+from kinby.core.redaction import scrub_json_line
 from kinby.core.session_recalls import session_environment
 from kinby.core.steps import (
     ProcessExited,
@@ -38,6 +40,7 @@ from kinby.core.steps import (
     ProcessTimedOut,
     run_subprocess,
 )
+from kinby.instance.code import child_environment
 from kinby.instance.layout import AGY_DIR, CLAUDE_DIR
 
 _AGY_TOKEN_VARIABLE = "ANTIGRAVITY_OAUTH_TOKEN"
@@ -46,13 +49,20 @@ _AGY_DIRS = ("antigravity-cli", "config")
 _AGY_TOKEN = Path("antigravity-cli") / "antigravity-oauth-token"
 #: Held shared by each agy run while it runs, and exclusive to point the links elsewhere.
 _AGY_LOCK = "kinby-agy.lock"
-#: The variables each client never sees: the API keys it bills over its subscription login when
-#: both are set, and agy's token, which agy reads from its own file.
-_WITHHELD = {
-    CodingClient.CLAUDE: frozenset({"ANTHROPIC_API_KEY"}),
-    CodingClient.CODEX: frozenset({"OPENAI_API_KEY", "CODEX_API_KEY"}),
-    CodingClient.AGY: frozenset({"GEMINI_API_KEY", _AGY_TOKEN_VARIABLE}),
-}
+_CLAUDE_TOKEN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
+#: What no client gets, even from a factory that requires it: the keys that would bill an API
+#: over its subscription login, and the clients' subscription tokens, which only Claude gets, its
+#: own. agy finds its token in its file instead.
+_WITHHELD = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "GEMINI_API_KEY",
+        _CLAUDE_TOKEN_VARIABLE,
+        _AGY_TOKEN_VARIABLE,
+    }
+)
 #: How much of a failed client's error output the summary keeps, from the end.
 _ERROR_TAIL = 2_000
 #: Claude's names for its token counts, in the order claude_tokens reads them.
@@ -108,13 +118,16 @@ async def run_coding_client(
     attempt: int | None = None,
     transcript: Path | None = None,
     redact: Callable[[str], str],
+    secrets: Collection[str] = (),
 ) -> CodingRun:
     """Run *client* in *workspace* with *prompt* on its input, continuing *resume* if given.
+    Of the variables named like secrets, it gets *secrets*, but for an API key, and its own
+    subscription token.
 
     A `kinby` command the client runs finds *instance*, wherever the workspace is, and knows the
     step of the run *origin* names and the *attempt* at it, when a step runs the client. The
-    client's event stream is written to *transcript*, when given. The tail of a failed client's
-    error output its summary keeps is cut once *redact* has redacted it.
+    client's event stream is redacted with *redact* before it is written to *transcript*, when
+    given, and the returned summary and failed error tail are redacted with *redact* as well.
 
     Claude and agy keep their sessions in *state_dir*, which outlives the container. When Claude no
     longer has *resume*, the prompt runs once more in a new session, and that run is the one
@@ -137,6 +150,7 @@ async def run_coding_client(
         effort=effort,
         transcript=transcript,
         redact=redact,
+        secrets=secrets,
     )
     ran, errors = await run(resume)
     if (
@@ -168,6 +182,7 @@ async def _run(
     effort: ReasoningEffort | None,
     transcript: Path | None,
     redact: Callable[[str], str],
+    secrets: Collection[str],
 ) -> tuple[CodingRun, str]:
     """One run of *client*, killed at the event loop's *deadline*, and its error output."""
     held = ExitStack()
@@ -175,47 +190,55 @@ async def _run(
         try:
             held.enter_context(_keep_agy_state(state_dir))
         except OSError as exc:
-            return CodingRun(StepEnding.FAILED, f"agy could not start: {exc}", None, None, None), ""
-    # Files rather than pipes: a task the client leaves running can hold a pipe open, and what
-    # a killed client wrote survives it.
-    with (
-        held,
-        TemporaryFile() as stdin,
-        TemporaryFile() if transcript is None else transcript.open("w+b") as stdout,
-        TemporaryFile() as stderr,
-    ):
+            summary = redact(f"agy could not start: {exc}")
+            return CodingRun(StepEnding.FAILED, summary, None, None, None), ""
+    # Pipe stdout through a line redactor so secrets never reach *transcript* on disk, while
+    # run_subprocess tears down the process tree on exit, timeout, or cancellation so the write
+    # end always closes and the reader drains what the client wrote before stopping.
+    with held, TemporaryFile() as stdin, TemporaryFile() as stderr:
         stdin.write(_input(client, prompt).encode())
         stdin.seek(0)
-        outcome = await run_subprocess(
-            _command(client, workspace, resume, model, effort),
-            cwd=workspace,
-            env=_environment(client, instance, state_dir, timeout_seconds)
-            | ({} if origin is None else session_environment(origin, attempt)),
-            deadline=deadline,
-            stdin=stdin,
-            stdout=stdout,
-            stderr=stderr,
-        )
+        reader, writer = _pipe()
+        drain = asyncio.create_task(asyncio.to_thread(_stream_output, reader, transcript, redact))
+        try:
+            try:
+                outcome = await run_subprocess(
+                    _command(client, workspace, resume, model, effort),
+                    cwd=workspace,
+                    env=_environment(client, instance, state_dir, timeout_seconds, secrets)
+                    | ({} if origin is None else session_environment(origin, attempt)),
+                    deadline=deadline,
+                    stdin=stdin,
+                    stdout=writer,
+                    stderr=stderr,
+                )
+            finally:
+                writer.close()
+            output = await drain
+        except BaseException:
+            with suppress(Exception):
+                await asyncio.shield(drain)
+            raise
         if isinstance(outcome, ProcessStartError):
             ran = CodingRun(
                 StepEnding.FAILED,
-                f"{client} could not start: {outcome.message}",
+                redact(f"{client} could not start: {outcome.message}"),
                 None,
                 None,
                 None,
             )
             return ran, ""
-        stdout.seek(0)
         stderr.seek(0)
-        output, errors = (
-            stdout.read().decode(errors="replace"),
-            stderr.read().decode(errors="replace"),
-        )
+        errors = stderr.read().decode(errors="replace")
     events = _json_events(output)
     parse = {CodingClient.CLAUDE: _claude, CodingClient.CODEX: _codex, CodingClient.AGY: _agy}
     said, reported = parse[client](events, outcome.duration_ms)
     ran = CodingRun(
-        StepEnding.CLEAN, said, reported.session, reported, reported.session or _started(events)
+        StepEnding.CLEAN,
+        redact(said),
+        reported.session,
+        reported,
+        reported.session or _started(events),
     )
     match outcome:
         case ProcessTimedOut():
@@ -232,6 +255,40 @@ async def _run(
             return _ended(ran, StepEnding.FAILED, reason), errors
 
 
+def _pipe() -> tuple[IO[bytes], IO[bytes]]:
+    read_fd, write_fd = os.pipe()
+    try:
+        reader = os.fdopen(read_fd, "rb")
+    except BaseException:
+        os.close(read_fd)
+        os.close(write_fd)
+        raise
+    try:
+        writer = os.fdopen(write_fd, "wb", buffering=0)
+    except BaseException:
+        reader.close()
+        os.close(write_fd)
+        raise
+    return reader, writer
+
+
+def _stream_output(reader: IO[bytes], transcript: Path | None, redact: Callable[[str], str]) -> str:
+    """Read stdout lines from *reader*, redact each before appending to *transcript*, and return
+    the redacted stream."""
+    chunks: list[str] = []
+    with (
+        reader,
+        transcript.open("w", encoding="utf-8") if transcript is not None else nullcontext() as file,
+    ):
+        for raw_line in reader:
+            redacted = scrub_json_line(raw_line.decode(errors="replace"), redact)
+            chunks.append(redacted)
+            if file is not None:
+                file.write(redacted)
+                file.flush()
+    return "".join(chunks)
+
+
 def signed_in_clients(state_dir: Path) -> tuple[CodingClient, ...]:
     """The coding clients installed here whose subscription login holds credentials.
 
@@ -240,7 +297,7 @@ def signed_in_clients(state_dir: Path) -> tuple[CodingClient, ...]:
     """
     files = credential_files(state_dir)
     credentials = {
-        CodingClient.CLAUDE: "CLAUDE_CODE_OAUTH_TOKEN" in os.environ
+        CodingClient.CLAUDE: _CLAUDE_TOKEN_VARIABLE in os.environ
         or files[CodingClient.CLAUDE].is_file(),
         CodingClient.CODEX: files[CodingClient.CODEX].is_file(),
         CodingClient.AGY: bool(os.environ.get(_AGY_TOKEN_VARIABLE))
@@ -380,12 +437,16 @@ def _links_to(link: Path, target: Path) -> bool:
 
 
 def _environment(
-    client: CodingClient, instance: Path | None, state_dir: Path, timeout_seconds: int
+    client: CodingClient,
+    instance: Path | None,
+    state_dir: Path,
+    timeout_seconds: int,
+    secrets: Collection[str],
 ) -> dict[str, str]:
-    """A client runs on its subscription login, never on an API key the instance holds."""
-    environment = {
-        name: value for name, value in os.environ.items() if name not in _WITHHELD[client]
-    }
+    """A client runs on its subscription login, never on an API key the instance holds. Of the
+    variables named like secrets, it gets *secrets* and its own token alone."""
+    own = {_CLAUDE_TOKEN_VARIABLE} if client is CodingClient.CLAUDE else set()
+    environment = child_environment({*secrets} - _WITHHELD | own)
     if instance is not None:
         environment["KINBY_INSTANCE"] = str(instance)
     if client is CodingClient.CLAUDE:

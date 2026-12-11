@@ -1,14 +1,16 @@
 """Read what an instance's instance code declares in its pyproject.toml, and the environment its
-scripts and authored tools run in."""
+scripts and authored tools run in, which every process kinby starts shares the rule of."""
 
 import os
 import re
 import tomllib
+from collections.abc import Collection
 from pathlib import Path
 from typing import TypedDict
 
 from pydantic import TypeAdapter, ValidationError
 
+from kinby.contracts import CONTROL_TOKEN_VARIABLE
 from kinby.instance.layout import (
     CODE_DIR,
     CODE_PROJECT_NAME,
@@ -70,13 +72,18 @@ def code_python(instance_path: Path) -> Path:
 
 
 def script_environment(instance_path: Path) -> dict[str, str]:
-    """The container's environment without the variables named like secrets that the instance
-    code does not declare."""
-    declared = set(declared_secrets(instance_path))
+    """The environment of a process the instance code runs: the secrets it declares pass."""
+    return child_environment(declared_secrets(instance_path))
+
+
+def child_environment(passed: Collection[str] = ()) -> dict[str, str]:
+    """The container's environment for a process kinby starts: without the control token, which
+    never leaves the kinby process, and without each variable named like a secret but *passed*
+    (ADR 0139)."""
     return {
         name: value
         for name, value in os.environ.items()
-        if name in declared or SECRET_NAME.search(name) is None
+        if name != CONTROL_TOKEN_VARIABLE and (name in passed or SECRET_NAME.search(name) is None)
     }
 
 

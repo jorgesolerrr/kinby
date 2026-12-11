@@ -208,10 +208,11 @@ async def run_commands(
     commands: Sequence[str],
     timeout_seconds: int | None,
     workspace: Path,
+    env: Mapping[str, str],
     redact: Callable[[str], str],
 ) -> StepResult:
-    """Run each command in *workspace* without a shell. The first that exits non-zero fails,
-    and the tail of its output its summary keeps is cut once *redact* has redacted it.
+    """Run each command in *workspace* without a shell, in *env*. The first that exits non-zero
+    fails, and the tail of its output its summary keeps is cut once *redact* has redacted it.
 
     A command still running when *timeout_seconds* pass is killed with its process tree, and the
     step times out.
@@ -225,7 +226,7 @@ async def run_commands(
                 ending=StepEnding.TIMED_OUT,
                 summary=f"The commands ran past the step's timeout of {timeout_seconds}s.",
             )
-        ended = await _run_command(command, workspace, deadline, timeout_seconds, redact)
+        ended = await _run_command(command, workspace, env, deadline, timeout_seconds, redact)
         if ended is not None:
             return ended
     return StepResult(ending=StepEnding.CLEAN, summary="Every command exited with code 0.")
@@ -353,6 +354,7 @@ def _read_tail(output: IO[bytes], redact: Callable[[str], str]) -> str:
 async def _run_command(
     command: str,
     workspace: Path,
+    env: Mapping[str, str],
     deadline: float | None,
     timeout_seconds: int | None,
     redact: Callable[[str], str],
@@ -372,7 +374,7 @@ async def _run_command(
         outcome = await run_subprocess(
             argv,
             cwd=workspace,
-            env=os.environ,
+            env=env,
             deadline=deadline,
             stdout=output,
             stderr=asyncio.subprocess.STDOUT,

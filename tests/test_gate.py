@@ -1052,6 +1052,48 @@ def test_auto_asks_before_a_write_by_absolute_path_through_a_linked_workspace(
     ) == ("ask", "mode.auto.protected_path")
 
 
+@pytest.mark.parametrize(
+    ("link", "target", "protected_path", "sibling_path"),
+    [
+        (
+            ".claude",
+            "agent-config",
+            "agent-config/settings.json",
+            "agent-config-other/settings.json",
+        ),
+        (".mcp.json", "config/mcp.json", "config/mcp.json", "config/other.json"),
+        (".github", "ci-config", "ci-config/workflows/deploy.yml", "ci-config/CODEOWNERS"),
+    ],
+    ids=["claude-dir", "mcp-file", "github-dir"],
+)
+def test_auto_asks_before_writing_the_target_of_a_linked_protected_path(
+    tmp_path: Path, link: str, target: str, protected_path: str, sibling_path: str
+) -> None:
+    (tmp_path / target).parent.mkdir(parents=True, exist_ok=True)
+    if target.endswith(".json"):
+        (tmp_path / target).write_text("{}", encoding="utf-8")
+    else:
+        (tmp_path / target).mkdir()
+    (tmp_path / link).symlink_to(target)
+
+    assert _gated(tmp_path, PermissionMode.AUTO, protected_path, write) == (
+        "ask",
+        "mode.auto.protected_path",
+    )
+    assert _gated(tmp_path, PermissionMode.AUTO, protected_path, edit) == (
+        "ask",
+        "mode.auto.protected_path",
+    )
+    assert _gated(tmp_path, PermissionMode.FULL_ACCESS, protected_path, write) == (
+        "allow",
+        "mode.full-access.write",
+    )
+    assert _gated(tmp_path, PermissionMode.AUTO, sibling_path, write) == (
+        "allow",
+        "mode.auto.workspace",
+    )
+
+
 def _writes(path: str) -> ScriptedModel:
     return ScriptedModel(
         [

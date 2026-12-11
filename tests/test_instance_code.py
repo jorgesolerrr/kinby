@@ -285,6 +285,23 @@ def test_a_secret_reaches_a_script_only_once_the_project_declares_it(
     assert declared == "tok-private plain\n"
 
 
+def test_the_control_token_never_reaches_a_script_even_when_the_project_declares_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KINBY_CONTROL_TOKEN", "ctl")
+    instance = instance_at(tmp_path)
+    script = "import os\n\nprint(os.environ.get('KINBY_CONTROL_TOKEN'))\n"
+    asyncio.run(call(instance, "code_write", {"path": "env.py", "content": script}))
+    stripped = asyncio.run(call(instance, "code_run", {"script": "env.py", "arguments": []}))
+    project = (tmp_path / "code" / "pyproject.toml").read_text(encoding="utf-8")
+    declaring = project.replace("secrets = []", 'secrets = ["KINBY_CONTROL_TOKEN"]')
+    asyncio.run(call(instance, "code_write", {"path": "pyproject.toml", "content": declaring}))
+
+    declared = asyncio.run(call(instance, "code_run", {"script": "env.py", "arguments": []}))
+
+    assert stripped == declared == "None\n"
+
+
 def test_the_code_run_approval_names_the_script_and_its_arguments(tmp_path: Path) -> None:
     instance = instance_at(tmp_path)
     (tmp_path / "code").mkdir()

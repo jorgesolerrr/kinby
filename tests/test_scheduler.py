@@ -1742,6 +1742,24 @@ def test_cli_routine_list_and_no_work_run(tmp_path, capsys):
     assert "disabled" in output and "no-work" in output
 
 
+def test_cli_routine_run_serves_the_hub_socket_to_what_the_routine_starts(tmp_path, monkeypatch):
+    monkeypatch.setenv("KINBY_CONTROL_TOKEN", "ctl")
+    monkeypatch.setenv("KINBY_HUB_URL", "ws://127.0.0.1:1/route")
+    monkeypatch.setenv("KINBY_HUB_SCOPES", "hub:read,hub:home")
+    seen = tmp_path / "seen"
+    instance = instance_at(tmp_path)
+    path = routine_file(instance, "description: News\nenabled: false")
+    (path.parent / "run.py").write_text(
+        "import os\nfrom kinby.plugins import tool\n@tool(write=False)\n"
+        'def fetch() -> None:\n    """Fetch news."""\n'
+        f"    open({str(seen)!r}, 'w').write(os.environ.get('KINBY_HUB_SOCKET', ''))\n"
+    )
+
+    assert main(["routine", "run", "news", "--instance", str(tmp_path)]) == 0
+
+    assert seen.read_text().endswith("hub.sock")
+
+
 def test_cli_parked_routine_reports_non_success(tmp_path, capsys, monkeypatch):
     from importlib import import_module
 

@@ -1,13 +1,19 @@
 """Hub tools: the home instance asks the hub for the writes the user approves, each an operation
-of hub_write (ADR 0096). It reads the hub and its instances with `kinby hub read` (ADR 0120)."""
+of hub_write (ADR 0096). It reads the hub and its instances with `kinby hub read` (ADR 0120),
+which reaches the hub through the local socket of the kinby process (ADR 0139)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 import aiohttp
@@ -15,6 +21,8 @@ from pydantic import ConfigDict, JsonValue, ValidationError
 from pydantic.fields import FieldInfo
 
 from kinby.contracts import (
+    CONTROL_TOKEN_VARIABLE,
+    HUB_READS,
     HUB_ROUTE_FRAME_BYTES,
     HUB_WRITE,
     INSTANCE_RELAY_READ,
@@ -24,10 +32,13 @@ from kinby.contracts import (
     ROUTINE_RUN,
     ROUTINE_SET_ENABLED,
     ROUTINE_WRITE,
+    WORKBENCH_MEMORY_OPEN,
+    WORKBENCH_MEMORY_SEARCH,
     AcceptedResult,
     CallFrame,
     ChannelMuteCommand,
     ContractModel,
+    ErrorCode,
     ErrorEnvelope,
     ErrorFrame,
     FactoryEditCommand,
@@ -60,6 +71,13 @@ from kinby.plugins.tools import Tool, ToolContext, tool
 HUB_URL_VARIABLE = "KINBY_HUB_URL"
 #: The scopes the hub grants this instance on that route, comma-separated.
 HUB_SCOPES_VARIABLE = "KINBY_HUB_SCOPES"
+#: The local socket a process kinby starts makes its hub reads on. Only kinby's user opens it.
+HUB_SOCKET_VARIABLE = "KINBY_HUB_SOCKET"
+#: The reads the local socket relays under each scope of the hub route.
+_SOCKET_READS = {
+    Scope.HUB_HOME: HUB_READS | {INSTANCE_RELAY_READ.name},
+    Scope.WORKBENCH_MEMORY: frozenset({WORKBENCH_MEMORY_SEARCH.name, WORKBENCH_MEMORY_OPEN.name}),
+}
 
 
 class LifecycleAction(StrEnum):
@@ -373,25 +391,17 @@ def _refused(operation: str, fields: Mapping[str, str]) -> PermissionDenied:
 
 async def call_hub(method: str, params: dict[str, JsonValue], named: str) -> dict[str, JsonValue]:
     """Make one call on this instance's hub route, with its control token, and return the result.
+    A process kinby started holds no token, so it calls through the kinby process's local socket.
 
     *named* is how an error names the call, like "the intake".
     """
-    # kinby.core imports the plugins, so the server's names load on first use.
-    from kinby.core.contract_server import CONTROL_TOKEN_VARIABLE
-
-    call = CallFrame(id=FrameId("1"), method=method, params=params)
-    headers = {"Authorization": f"Bearer {os.environ.get(CONTROL_TOKEN_VARIABLE, '')}"}
-    try:
-        async with (
-            aiohttp.ClientSession(headers=headers) as session,
-            session.ws_connect(
-                os.environ[HUB_URL_VARIABLE], max_msg_size=HUB_ROUTE_FRAME_BYTES
-            ) as socket,
-        ):
-            await socket.send_str(call.model_dump_json())
-            answer = await socket.receive_str()
-    except (aiohttp.ClientError, aiohttp.WSMessageTypeError) as exc:
-        raise ConnectionError(f"The hub refused {named}: {exc}") from exc
+    call = CallFrame(id=FrameId("1"), method=method, params=params).model_dump_json()
+    token = os.environ.get(CONTROL_TOKEN_VARIABLE)
+    socket = os.environ.get(HUB_SOCKET_VARIABLE)
+    if not token and socket:
+        answer = await _over_socket(socket, call, named)
+    else:
+        answer = await _over_route(call, token or "", named)
     match parse_server_frame(answer):
         case ResultFrame(result=result):
             return result
@@ -399,3 +409,98 @@ async def call_hub(method: str, params: dict[str, JsonValue], named: str) -> dic
             raise HubRefused(named, error)
         case other:
             raise ConnectionError(f"The hub answered {named} with {other!r}.")
+
+
+@asynccontextmanager
+async def hub_socket() -> AsyncIterator[None]:
+    """While held, serve the local socket that processes kinby starts make their hub reads on,
+    as its environment names it to them. It relays the reads the hub route grants, with the
+    control token that never leaves this process, and refuses every other call. A process whose
+    route grants no read, or that holds no token, serves none."""
+    token = os.environ.get(CONTROL_TOKEN_VARIABLE)
+    granted = os.environ.get(HUB_SCOPES_VARIABLE, "").split(",")
+    reads = frozenset(
+        name for scope, names in _SOCKET_READS.items() if scope in granted for name in names
+    )
+    if not token or not os.environ.get(HUB_URL_VARIABLE) or not reads:
+        yield
+        return
+    with TemporaryDirectory(prefix="kinby-") as directory:
+        path = Path(directory) / "hub.sock"
+        server = await asyncio.start_unix_server(
+            partial(_relay, token, reads), path, limit=HUB_ROUTE_FRAME_BYTES
+        )
+        try:
+            path.chmod(0o600)
+            os.environ[HUB_SOCKET_VARIABLE] = str(path)
+            yield
+        finally:
+            os.environ.pop(HUB_SOCKET_VARIABLE, None)
+            server.close()
+            server.close_clients()
+            await server.wait_closed()
+
+
+async def _relay(
+    token: str, reads: frozenset[str], reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+) -> None:
+    """Answer the one call a connection to the local socket sends: a read relayed to the hub with
+    *token*, or the refusal of any other call. A hub that cannot be reached closes it unanswered."""
+    try:
+        line = await reader.readline()
+        if not line:
+            return
+        try:
+            call = CallFrame.model_validate_json(line)
+        except ValidationError:
+            refused = ErrorFrame(error=_not_relayed("The local hub socket takes one call."))
+            answer = refused.model_dump_json()
+        else:
+            if call.method in reads:
+                answer = await _over_route(call.model_dump_json(), token, "the read")
+            else:
+                refusal = f'"{call.method}" is not a read the local hub socket relays.'
+                answer = ErrorFrame(id=call.id, error=_not_relayed(refusal)).model_dump_json()
+        writer.write(answer.encode() + b"\n")
+        await writer.drain()
+    except ConnectionError, ValueError:
+        pass
+    finally:
+        writer.close()
+
+
+def _not_relayed(message: str) -> ErrorEnvelope:
+    return ErrorEnvelope(code=ErrorCode.PERMISSION_DENIED, message=message, retryable=False)
+
+
+async def _over_route(call: str, token: str, named: str) -> str:
+    """The hub's answer to *call* on this process's hub route, presenting *token*."""
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        async with (
+            aiohttp.ClientSession(headers=headers) as session,
+            session.ws_connect(
+                os.environ[HUB_URL_VARIABLE], max_msg_size=HUB_ROUTE_FRAME_BYTES
+            ) as socket,
+        ):
+            await socket.send_str(call)
+            return await socket.receive_str()
+    except (aiohttp.ClientError, aiohttp.WSMessageTypeError) as exc:
+        raise ConnectionError(f"The hub refused {named}: {exc}") from exc
+
+
+async def _over_socket(path: str, call: str, named: str) -> str:
+    """The hub's answer to *call*, relayed by the kinby process's local socket at *path*."""
+    try:
+        reader, writer = await asyncio.open_unix_connection(path, limit=HUB_ROUTE_FRAME_BYTES)
+        try:
+            writer.write(call.encode() + b"\n")
+            await writer.drain()
+            answer = await reader.readline()
+        finally:
+            writer.close()
+    except (OSError, ValueError) as exc:
+        raise ConnectionError(f"The hub refused {named}: {exc}") from exc
+    if not answer:
+        raise ConnectionError(f"The hub refused {named}: the kinby process could not reach it.")
+    return answer.decode()

@@ -923,6 +923,38 @@ def test_default_bash_uses_the_workspace_and_output_cap(
     asyncio.run(scenario())
 
 
+def test_default_bash_runs_without_the_control_token_or_any_variable_named_like_a_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("KINBY_CONTROL_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "DB_PASSWORD"):
+        monkeypatch.setenv(name, "s")
+    monkeypatch.setenv("PLAIN_SETTING", "kept")
+    instance = _instance(tmp_path)
+    model = ScriptedModel(
+        [
+            AIMessageChunk(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "bash",
+                        "args": {"command": "env | cut -d= -f1 | sort"},
+                        "id": "bash-1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessageChunk(content="Done"),
+        ]
+    )
+
+    events = asyncio.run(_start_turn(instance, model, approvals=("approve",)))
+
+    result = next(event.payload for event in events if isinstance(event.payload, ToolResult))
+    names = set(result.output.split())
+    assert "PLAIN_SETTING" in names
+    assert names.isdisjoint({"KINBY_CONTROL_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "DB_PASSWORD"})
+
+
 def test_default_bash_times_out_at_the_manifest_timeout(tmp_path: Path) -> None:
     async def scenario() -> None:
         instance = _instance(tmp_path, bash_timeout_seconds=1)

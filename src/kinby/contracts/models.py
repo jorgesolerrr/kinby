@@ -145,6 +145,8 @@ UPDATE_SCOPES = frozenset({Scope.HUB_UPDATE})
 
 #: The secret a hub presents to one instance's contract server.
 ControlToken = NewType("ControlToken", str)
+#: Where an instance or a workbench finds its control token.
+CONTROL_TOKEN_VARIABLE = "KINBY_CONTROL_TOKEN"
 
 #: The single secret the user presents to the hub's contract server.
 AccessToken = NewType("AccessToken", str)
