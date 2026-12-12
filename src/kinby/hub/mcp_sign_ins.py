@@ -225,6 +225,8 @@ class McpSignIns:
                 renewal = await renewed(signed_in, self._clock)
             except McpSignInUnreachable as exc:
                 raise McpSignInUnreachable(self._redaction.scrub(str(exc))) from exc
+            if renewal is not None:
+                self._register({server: renewal})
             kept = self._read(instance_id)
             # A sign-in or a sign-out while the renewal ran stands.
             if kept.get(server) == signed_in:

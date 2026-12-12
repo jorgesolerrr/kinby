@@ -611,10 +611,13 @@ def test_signing_in_again_while_a_renewal_runs_keeps_the_new_sign_in(
             await _signed_in(hub, instance_id, address)
             signed_in_again = set(oauth_server.tokens()) - before
             oauth_server.release_refreshes()
-            await asyncio.gather(renewal, return_exceptions=True)
+            (renewed_token,) = await asyncio.gather(renewal, return_exceptions=True)
             kept = await _token(hub, instance_id)
 
         assert kept in signed_in_again
+        if not refused:
+            assert isinstance(renewed_token, str)
+            assert hub.redaction.scrub(renewed_token) == REDACTED
         assert await _sign_ins(hub, instance_id) == [
             McpSignInSetup(server="cockpit", state=LoginState.SIGNED_IN)
         ]
