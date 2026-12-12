@@ -489,13 +489,15 @@ class Library:
         A pick behind the library is written from it, unless the instance edited its copy, which
         is kept. A pick the library no longer holds is left alone. A copy that already matches the
         library, as an interrupted update leaves one, only takes its lock entry. Each picked MCP
-        server is asked again whether it needs a sign-in, with its URL and headers filled from
-        *secrets*. The lock is read again once they answer, so a pick changed meanwhile stays.
+        server the library holds is asked again whether it needs a sign-in, with its URL and
+        headers filled from *secrets*. The lock is read again once they answer, so a pick changed
+        meanwhile stays.
         """
         asked = await _sign_ins(
             {
-                name: self.mcp_server(name) or entry.server
-                for name, entry in read_lock(instance_path).mcp_servers.items()
+                name: server
+                for name in read_lock(instance_path).mcp_servers
+                if (server := self.mcp_server(name)) is not None
             },
             secrets,
         )

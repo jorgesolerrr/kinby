@@ -329,7 +329,7 @@ class McpSignIns:
 
     def _write(self, instance_id: UUID, kept: dict[McpServerName, SignedIn | Failed]) -> None:
         if not kept:
-            self.forget(instance_id)
+            self._path(instance_id).unlink(missing_ok=True)
             return
         self._register(kept)
         from kinby.hub.mcp_sign_in_flow import KEPT

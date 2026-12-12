@@ -58,7 +58,7 @@ class McpRouteTokens:
     ) -> RouteRefused | None:
         """Why *token* opens no route to the instance's *server*, or None when it does."""
         bound, _, signature = (token or "").rpartition(".")
-        if not hmac.compare_digest(signature, self._signature(bound)):
+        if not hmac.compare_digest(signature.encode(), self._signature(bound).encode()):
             return RouteRefused.UNAUTHENTICATED
         issued_to, issued_for, expiry = bound.split(".")
         if int(expiry) <= self._clock().timestamp():
