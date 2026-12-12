@@ -63,6 +63,7 @@ from kinby.contracts import (
     WaitingApproval,
     WaitingTakeover,
 )
+from kinby.core.redaction import SecretRegistry
 from kinby.hub.models import ChannelNotification, ChannelUser, ImageArtifact, SentRef
 
 
@@ -205,9 +206,11 @@ class ReceivedReply:
 
 
 class HubRegistry:
-    """One durable owner of hub management state."""
+    """One durable owner of hub management state. The text it records of an operation's steps or
+    a channel's failures reads redacted by *redaction*."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, redaction: SecretRegistry | None = None) -> None:
+        self._redaction = redaction if redaction is not None else SecretRegistry()
         self.directory = Path(directory).resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "registry.sqlite"
@@ -1158,6 +1161,7 @@ class HubRegistry:
 
     def advance_operation(self, operation_id: UUID, step: str, detail: str) -> None:
         """Succeed the step that was running and open the named one, both operation and step."""
+        detail = self._redaction.scrub(detail)
         with self._transaction() as connection:
             self._close_running_step(connection, operation_id, OperationState.SUCCEEDED, None)
             position = connection.execute(
@@ -1178,6 +1182,7 @@ class HubRegistry:
 
     def succeed_step(self, operation_id: UUID, detail: str) -> None:
         """Succeed the step that is running with what it did, leaving the operation running."""
+        detail = self._redaction.scrub(detail)
         with self._transaction() as connection:
             self._close_running_step(connection, operation_id, OperationState.SUCCEEDED, detail)
 
@@ -1194,6 +1199,7 @@ class HubRegistry:
         credentials only when it succeeds, so the ones before it still work (ADR 0068).
         """
         login = LoginState.SIGNED_IN if state is OperationState.SUCCEEDED else LoginState.FAILED
+        detail = self._redaction.scrub(detail)
         with self._transaction() as connection:
             self._close_running_step(connection, operation_id, state, detail)
             connection.execute(
@@ -2693,7 +2699,7 @@ class HubRegistry:
         with self._transaction() as connection:
             connection.execute(
                 "UPDATE channels SET last_error = ?, last_error_at = ? WHERE id = ?",
-                (error, at.isoformat(), str(channel_id)),
+                (self._redaction.scrub(error), at.isoformat(), str(channel_id)),
             )
 
     def notification_id(self, instance_id: UUID, key: str) -> UUID | None:
@@ -2810,7 +2816,9 @@ class HubRegistry:
 
     def delivery_failed(self, notification_id: UUID, channel_id: UUID, error: str) -> None:
         """The delivery failed for good."""
-        self._end_delivery(notification_id, channel_id, DeliveryStatus.FAILED, error=error)
+        self._end_delivery(
+            notification_id, channel_id, DeliveryStatus.FAILED, error=self._redaction.scrub(error)
+        )
 
     def delivery_retried(
         self, notification_id: UUID, channel_id: UUID, error: str, next_attempt: datetime
@@ -2823,7 +2831,12 @@ class HubRegistry:
                 SET attempts = attempts + 1, last_error = ?, next_attempt = ?
                 WHERE notification_id = ? AND channel_id = ?
                 """,
-                (error, next_attempt.isoformat(), str(notification_id), str(channel_id)),
+                (
+                    self._redaction.scrub(error),
+                    next_attempt.isoformat(),
+                    str(notification_id),
+                    str(channel_id),
+                ),
             )
 
     def _end_delivery(

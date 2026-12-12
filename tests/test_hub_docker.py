@@ -15,6 +15,7 @@ from docker.types import Mount
 
 from docker import DockerClient
 from kinby.contracts import DeclaredSetup, StorageItem, StorageKind
+from kinby.core.redaction import REDACTED, SecretRegistry
 from kinby.hub import (
     BuiltImage,
     DockerImageBackend,
@@ -1157,3 +1158,29 @@ def test_two_creates_migrate_one_network_at_a_time(tmp_path: Path) -> None:
     assert networks.max_active_creates == 1
     assert networks.stranded == []
     assert set(networks.get("kinby_private").containers) == {"stopped-instance"}
+
+
+class _LoggingContainer(FakeContainer):
+    def __init__(self, output: bytes) -> None:
+        super().__init__("running", {})
+        self.output = output
+
+    def logs(self, **options: object) -> bytes:
+        return self.output
+
+
+def test_the_docker_runtime_returns_container_logs_redacted():
+    secret = "hub-secret-value-1637"
+    vendor_token = "ghp_" + "a" * 36
+    client = FakeDockerClient()
+    client.containers.container = _LoggingContainer(f"ready {secret} {vendor_token}\n".encode())
+    redaction = SecretRegistry()
+    runtime = DockerRuntime(
+        "hub-id", network="kinby_private", client=cast(DockerClient, client), redaction=redaction
+    )
+    redaction.register(secret)
+
+    async def scenario() -> bytes:
+        return b"".join([chunk async for chunk in runtime.logs("abc")])
+
+    assert asyncio.run(scenario()) == f"ready {REDACTED} {REDACTED}\n".encode()

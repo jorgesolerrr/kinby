@@ -4,6 +4,7 @@ web app, and the sign-ins the hub keeps (ADR 0128)."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
@@ -15,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import aiohttp
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 from kinby.contracts import (
     LoginState,
@@ -24,13 +25,16 @@ from kinby.contracts import (
     McpServerName,
     McpSignInSetup,
 )
-from kinby.core.errors import McpSignInFailed, McpSignInPending
+from kinby.core.errors import McpSignInFailed, McpSignInPending, McpSignInUnreachable
+from kinby.core.redaction import SecretRegistry
 from kinby.hub.secrets import replace_protected
 from kinby.instance.skills_lock import LockedMcpServer
 from kinby.plugins.mcp import filled
 
 if TYPE_CHECKING:
     from kinby.hub.mcp_sign_in_flow import Failed, SignedIn, SignInFlow
+
+_logger = logging.getLogger(__name__)
 
 #: How long the hub waits on a server it asks whether it needs a sign-in.
 ASK_SECONDS = 10
@@ -109,16 +113,33 @@ class McpSignIns:
     """
 
     def __init__(
-        self, directory: Path, key: Callable[[], Fernet], clock: Callable[[], datetime]
+        self,
+        directory: Path,
+        key: Callable[[], Fernet],
+        clock: Callable[[], datetime],
+        redaction: SecretRegistry,
     ) -> None:
+        """Each token and client secret a sign-in holds is redacted by *redaction* from the
+        moment the hub keeps it."""
         self._directory = directory
         self._key = key
         self._clock = clock
+        self._redaction = redaction
         self._running: dict[str, _Running] = {}
         #: The last sign-in started to each server, which may still run after the browser came
         #: back, until its token exchange ends.
         self._last: dict[tuple[UUID, McpServerName], asyncio.Task[None]] = {}
         self._renewing: defaultdict[UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
+        for path in directory.glob("*.mcp-sign-ins"):
+            try:
+                self._register(self._opened(path))
+            except (OSError, InvalidToken, ValueError) as exc:
+                # The error's own text may quote what it decrypted.
+                _logger.warning(
+                    "Could not open %s (%s), so the hub can neither use nor redact what it holds.",
+                    path,
+                    type(exc).__name__,
+                )
 
     def setup(self, instance_id: UUID, server: McpServerName) -> McpSignInSetup:
         kept = self._read(instance_id).get(server)
@@ -192,7 +213,10 @@ class McpSignIns:
                 expires_at is None or self._clock() < expires_at - ahead
             ):
                 return signed_in.tokens.access_token
-            renewal = await renewed(signed_in, self._clock)
+            try:
+                renewal = await renewed(signed_in, self._clock)
+            except McpSignInUnreachable as exc:
+                raise McpSignInUnreachable(self._redaction.scrub(str(exc))) from exc
             kept = self._read(instance_id)
             # A sign-in or a sign-out while the renewal ran stands.
             if kept.get(server) == signed_in:
@@ -285,23 +309,55 @@ class McpSignIns:
         path = self._path(instance_id)
         if not path.exists():
             return {}
+        return self._opened(path)
+
+    def _opened(self, path: Path) -> dict[McpServerName, SignedIn | Failed]:
         from kinby.hub.mcp_sign_in_flow import KEPT
 
-        return KEPT.validate_json(self._key().decrypt(path.read_bytes()))
+        # An earlier hub kept a failure's reason as the server or the SDK worded it.
+        return self._scrubbed(KEPT.validate_json(self._key().decrypt(path.read_bytes())))
 
     def _write(self, instance_id: UUID, kept: dict[McpServerName, SignedIn | Failed]) -> None:
         if not kept:
             self.forget(instance_id)
             return
+        self._register(kept)
         from kinby.hub.mcp_sign_in_flow import KEPT
 
         self._directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         replace_protected(
-            self._path(instance_id), self._key().encrypt(KEPT.dump_json(kept)).decode()
+            self._path(instance_id),
+            self._key().encrypt(KEPT.dump_json(self._scrubbed(kept))).decode(),
         )
 
     def _path(self, instance_id: UUID) -> Path:
         return self._directory / f"{instance_id}.mcp-sign-ins"
+
+    def _scrubbed(
+        self, kept: Mapping[McpServerName, SignedIn | Failed]
+    ) -> dict[McpServerName, SignedIn | Failed]:
+        """*kept* with each failure's reason redacted: one can quote the server's address or the
+        client secret the instance's secrets filled in."""
+        from kinby.hub.mcp_sign_in_flow import Failed
+
+        return {
+            server: Failed(self._redaction.scrub(each.reason)) if isinstance(each, Failed) else each
+            for server, each in kept.items()
+        }
+
+    def _register(self, kept: Mapping[McpServerName, SignedIn | Failed]) -> None:
+        from kinby.hub.mcp_sign_in_flow import SignedIn
+
+        for each in kept.values():
+            if isinstance(each, SignedIn):
+                secrets = (
+                    each.tokens.access_token,
+                    each.tokens.refresh_token,
+                    each.client.client_secret,
+                )
+                for secret in secrets:
+                    if secret is not None:
+                        self._redaction.register(secret)
 
 
 async def _issuer(url: str) -> str | None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import docker
+from kinby.core.redaction import SecretRegistry
 from kinby.hub.browser import BrowserLimits
 from kinby.hub.control import HttpInstanceControl
 from kinby.hub.docker import DockerBrowserRuntime, DockerImageBackend, DockerRuntime
@@ -24,14 +25,16 @@ def build_docker_hub(
     browser_image: str | None = None,
     browser_network: str = "kinby_browser",
     browser_cap: int = BrowserLimits.cap,
+    redaction: SecretRegistry | None = None,
 ) -> Hub:
     """A hub whose browser-on instances get browsers on a service it runs from *browser_image*,
-    when it names one."""
+    when it names one, and whose secrets *redaction* learns."""
     directory = Path(directory).resolve()
     registry = HubRegistry(directory)
     client = docker.from_env()
     hub_id = registry.hub_id()
-    runtime = DockerRuntime(hub_id, network=network, client=client)
+    redaction = redaction if redaction is not None else SecretRegistry()
+    runtime = DockerRuntime(hub_id, network=network, client=client, redaction=redaction)
     images = ImagePreparer(
         source_directory,
         registry,
@@ -53,4 +56,5 @@ def build_docker_hub(
             else None
         ),
         browser_limits=BrowserLimits(cap=browser_cap),
+        redaction=redaction,
     )

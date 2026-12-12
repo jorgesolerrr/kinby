@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hmac
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -14,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from pydantic import TypeAdapter
 
 from kinby.contracts import (
@@ -26,9 +27,11 @@ from kinby.contracts import (
     VaultField,
 )
 from kinby.core.errors import VaultEntryInvalid, VaultEntryNotFound, VaultFillRefused
+from kinby.core.redaction import SecretRegistry
 from kinby.hub.secrets import replace_protected, write_protected
 
 _TOTP_SECONDS = 30
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -44,11 +47,28 @@ _KEPT = TypeAdapter(dict[VaultEntryName, _Kept])
 
 class Vault:
     """Every instance's vault, each instance's in one encrypted file of its own. *clock* gives
-    the time a TOTP code is for."""
+    the time a TOTP code is for. Each password and TOTP seed is redacted by *redaction* from the
+    moment the vault holds it."""
 
-    def __init__(self, directory: Path, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        redaction: SecretRegistry,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self._directory = directory
+        self._redaction = redaction
         self._clock = clock
+        for path in directory.glob("*.vault"):
+            try:
+                self._register(self._opened(path))
+            except (OSError, InvalidToken, ValueError) as exc:
+                # The error's own text may quote what it decrypted.
+                _logger.warning(
+                    "Could not open %s (%s), so the hub can neither use nor redact what it holds.",
+                    path,
+                    type(exc).__name__,
+                )
 
     def list(self, instance_id: UUID) -> VaultEntryListResult:
         return VaultEntryListResult(
@@ -120,9 +140,13 @@ class Vault:
         path = self._path(instance_id)
         if not path.exists():
             return {}
+        return self._opened(path)
+
+    def _opened(self, path: Path) -> dict[VaultEntryName, _Kept]:
         return _KEPT.validate_json(self.key().decrypt(path.read_bytes()))
 
     def _write(self, instance_id: UUID, entries: dict[VaultEntryName, _Kept]) -> None:
+        self._register(entries)
         sealed = self.key().encrypt(_KEPT.dump_json(entries))
         replace_protected(self._path(instance_id), sealed.decode())
 
@@ -137,6 +161,12 @@ class Vault:
 
     def _path(self, instance_id: UUID) -> Path:
         return self._directory / f"{instance_id}.vault"
+
+    def _register(self, entries: dict[VaultEntryName, _Kept]) -> None:
+        for kept in entries.values():
+            self._redaction.register(kept.password)
+            if kept.totp_seed is not None:
+                self._redaction.register(kept.totp_seed)
 
 
 def origin(url: str) -> str | None:

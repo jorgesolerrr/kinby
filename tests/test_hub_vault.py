@@ -24,6 +24,7 @@ from kinby.contracts import (
     VaultField,
 )
 from kinby.core.errors import VaultEntryNotFound, VaultFillRefused
+from kinby.core.redaction import SecretRegistry
 from kinby.hub.vault import Vault, totp
 from tests.test_hub import hub_client
 from tests.test_hub_browser import _LIMITS, browser_hub, result
@@ -180,7 +181,7 @@ _SIGN_IN = "https://www.linkedin.com/login"
 def test_a_value_is_given_for_a_page_on_the_entrys_site_with_an_edit_and_the_kept_ones(
     tmp_path,
 ):
-    vault = Vault(tmp_path, clock=lambda: 59)
+    vault = Vault(tmp_path, SecretRegistry(), clock=lambda: 59)
     alice = uuid4()
     vault.add(_linkedin(alice))
     vault.edit(
@@ -212,7 +213,7 @@ def test_a_value_is_given_for_a_page_on_the_entrys_site_with_an_edit_and_the_kep
 def test_a_value_for_a_page_off_the_entrys_site_or_of_an_entry_the_vault_lacks_is_refused(
     tmp_path, name: str, url: str, refusal: type[Exception], message: str
 ):
-    vault = Vault(tmp_path)
+    vault = Vault(tmp_path, SecretRegistry())
     alice = uuid4()
     vault.add(_linkedin(alice))
 
@@ -221,7 +222,7 @@ def test_a_value_for_a_page_off_the_entrys_site_or_of_an_entry_the_vault_lacks_i
 
 
 def test_an_entry_with_no_seed_gives_no_code(tmp_path):
-    vault = Vault(tmp_path)
+    vault = Vault(tmp_path, SecretRegistry())
     alice = uuid4()
     vault.add(_linkedin(alice, totp_seed=None))
 

@@ -421,6 +421,7 @@ from kinby.core.errors import (
     WorkbenchNotFound,
     WorkspaceReadFailed,
 )
+from kinby.core.redaction import SecretRegistry
 from kinby.core.routing import Dispatcher
 from kinby.factories import SHIPPED_FACTORIES, ships_recipe
 from kinby.factories.check import login_declaration_problems
@@ -987,11 +988,13 @@ class Hub:
         browser: BrowserRuntime | None = None,
         browser_limits: BrowserLimits = _BROWSER_LIMITS,
         mcp_registry_url: str = REGISTRY_URL,
+        redaction: SecretRegistry | None = None,
     ) -> None:
         """*private_url* is where the hub's instances reach it on their private network, and
         *public_url* where the user reaches its web app. *channel_kinds* stand in for the kinds
         installed packages expose. Browser-on instances get browsers on the service *browser*
-        runs, and without it none. *mcp_registry_url* is the MCP Registry the hub searches."""
+        runs, and without it none. *mcp_registry_url* is the MCP Registry the hub searches.
+        *redaction* learns every secret the hub holds, as it holds it."""
         self.directory = Path(directory).resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self._directory_lock = _acquire_directory(self.directory)
@@ -1003,9 +1006,10 @@ class Hub:
                 if docker_host_directory is not None
                 else self.directory
             )
-            self.registry = HubRegistry(self.directory)
+            self.redaction = redaction if redaction is not None else SecretRegistry()
+            self.registry = HubRegistry(self.directory, self.redaction)
             self.registry.fail_interrupted_operations(_INTERRUPTED_OPERATION)
-            self.access = HubAccess(self.registry)
+            self.access = HubAccess(self.registry, self.redaction)
             self._runtime = runtime
             self._images = images
             self._private_url = private_url
@@ -1024,11 +1028,13 @@ class Hub:
             )
             self.library.receive()
             self.library.convert(record.path for record in self.registry.managed_instances())
-            self.secrets = HubSecrets(self.directory / "hub-secrets.json")
-            self.instance_secrets = InstanceSecrets(self.directory / "secrets")
+            self.secrets = HubSecrets(self.directory / "hub-secrets.json", self.redaction)
+            self.instance_secrets = InstanceSecrets(self.directory / "secrets", self.redaction)
             self.browser_profiles = BrowserProfiles(self.directory / "browser-profiles")
-            self.vault = Vault(self.directory / "vault")
-            self.mcp_sign_ins = McpSignIns(self.directory / "mcp-sign-ins", self.vault.key, clock)
+            self.vault = Vault(self.directory / "vault", self.redaction)
+            self.mcp_sign_ins = McpSignIns(
+                self.directory / "mcp-sign-ins", self.vault.key, clock, self.redaction
+            )
             self._approvals: dict[UUID, RelayedApprovals] = {}
             self.channels = Channels(
                 self.registry,
@@ -1036,6 +1042,7 @@ class Hub:
                 installed_kinds() if channel_kinds is None else channel_kinds,
                 public_url,
                 clock,
+                self.redaction,
             )
             self.outbox = Outbox(self.registry, self.channels, public_url, clock, sleep)
             self._clock = clock
@@ -1705,16 +1712,16 @@ class Hub:
         secrets: Collection[str],
         requester: UUID | None = None,
     ) -> UUID:
+        for secret in secrets:
+            self.redaction.register(secret)
         operation_id = uuid4()
         self.registry.begin_create(record, operation_id, requester)
-        self._schedule(self._collecting_after(self._create(operation_id, record, write, secrets)))
+        self._schedule(self._collecting_after(self._create(operation_id, record, write)))
         return operation_id
 
-    async def _create(
-        self, operation_id: UUID, record: ManagedInstance, write: _Write, secrets: Collection[str]
-    ) -> None:
+    async def _create(self, operation_id: UUID, record: ManagedInstance, write: _Write) -> None:
         """Prepare the image, have *write* fill the record's directory, and publish it, with a
-        volume for each login *write* names. A failure says none of the *secrets*."""
+        volume for each login *write* names."""
         staging = record.path.with_name(f"{record.path.name}.creating")
         unmounted: tuple[StorageItem, ...] = ()
         try:
@@ -1750,9 +1757,7 @@ class Hub:
             except Exception:
                 _logger.exception("Could not clean up the failed create of %s", record.instance_id)
             self.registry.finish_operation(
-                operation_id,
-                OperationState.FAILED,
-                self._redact(str(exc) or type(exc).__name__, secrets),
+                operation_id, OperationState.FAILED, str(exc) or type(exc).__name__
             )
 
     def _container(
@@ -1944,7 +1949,6 @@ class Hub:
             except ManagedInstanceNotFound as exc:
                 self.registry.finish_operation(operation_id, OperationState.FAILED, str(exc))
                 return
-            secrets = self.instance_secrets.values(record.instance_id).values()
             self.registry.set_intended_state(instance_id, IntendedState.RUNNING)
             try:
                 record = self._active_instance(instance_id)
@@ -1960,9 +1964,7 @@ class Hub:
                     await self._runtime.start(record.runtime_id)
             except Exception as exc:
                 self.registry.finish_operation(
-                    operation_id,
-                    OperationState.FAILED,
-                    self._redact(str(exc) or type(exc).__name__, secrets),
+                    operation_id, OperationState.FAILED, str(exc) or type(exc).__name__
                 )
                 return
             self.registry.finish_operation(
@@ -2267,7 +2269,7 @@ class Hub:
                     self.registry.finish_operation(
                         operation_id,
                         OperationState.FAILED,
-                        self._redact(str(exc) or type(exc).__name__, [value, previous or ""]),
+                        str(exc) or type(exc).__name__,
                     )
                     return
                 for record in rewritten:
@@ -3379,14 +3381,10 @@ class Hub:
         detail: str,
         submitted: Collection[str] = (),
     ) -> None:
-        """Fail with every secret cut from the detail: the stored ones and the submitted ones."""
-        self.registry.finish_operation(
-            operation_id,
-            OperationState.FAILED,
-            self._redact(
-                detail, [*submitted, *self.instance_secrets.values(record.instance_id).values()]
-            ),
-        )
+        """Fail with every secret cut from the detail, the *submitted* ones too."""
+        for secret in submitted:
+            self.redaction.register(secret)
+        self.registry.finish_operation(operation_id, OperationState.FAILED, detail)
 
     def _fail_if_unfinished(self, operation_id: UUID) -> None:
         current = self.registry.operation(operation_id)
@@ -3480,7 +3478,7 @@ class Hub:
 
     async def _summary(self, record: ManagedInstance, hub_revision: str) -> InstanceSummary:
         files = self._files(record)
-        observed = await self._observed(record, files)
+        observed = await self._observed(record)
         notices = [
             *self._notices_of(record, files, hub_revision).values(),
             *self._zero_recalls.get(record.instance_id, []),
@@ -3632,7 +3630,7 @@ class Hub:
     async def status(self, command: InstanceStatusCommand) -> InstanceStatusResult:
         record = self._active_instance(command.instance_id)
         files = self._files(record)
-        observed = await self._observed(record, files)
+        observed = await self._observed(record)
         return InstanceStatusResult(
             instance_id=record.instance_id,
             process=observed.process,
@@ -3653,19 +3651,18 @@ class Hub:
             return ()
         return (RecreateReason.SECRETS,) if await self._secrets_replaced(record) else ()
 
-    async def _observed(self, record: ManagedInstance, files: _InstanceFiles) -> ObservedProcess:
+    async def _observed(self, record: ManagedInstance) -> ObservedProcess:
         """Read the runtime once. A runtime that cannot be read reports the instance unavailable."""
-        secrets = files.secrets.values()
         try:
             status = await self._runtime.status(record.runtime_id)
         except Exception as exc:
             return ObservedProcess(
                 ProcessState.UNAVAILABLE,
                 Readiness.UNKNOWN,
-                self._redact(str(exc) or type(exc).__name__, secrets),
+                self.redaction.scrub(str(exc) or type(exc).__name__),
             )
         process, readiness = self._status(status)
-        return ObservedProcess(process, readiness, self._redact(status.detail, secrets))
+        return ObservedProcess(process, readiness, self.redaction.scrub(status.detail))
 
     def _declared_setup(self, record: ManagedInstance) -> DeclaredSetup | None:
         """What the instance asks for: its image's. A workbench declares only the logins it was
@@ -3753,7 +3750,7 @@ class Hub:
         text = b"".join(chunks).decode(errors="replace")
         return InstanceLogsResult(
             instance_id=record.instance_id,
-            text=self._redact(text, self.instance_secrets.values(record.instance_id).values()),
+            text=self.redaction.scrub(text),
         )
 
     async def create_workbench(self, command: WorkbenchCreateCommand) -> WorkbenchCreateResult:
@@ -4052,7 +4049,7 @@ class Hub:
         """The workbench's record, with the names of the secrets *environment* holds, and how
         each of its logins stands. The variables of its hub route are no secrets of its own."""
         assert record.workbench is not None
-        observed = await self._observed(record, _InstanceFiles(environment, None))
+        observed = await self._observed(record)
         states = self.registry.login_states(record.instance_id)
         own = environment.keys() - {CONTROL_TOKEN_VARIABLE, HUB_URL_VARIABLE, HUB_SCOPES_VARIABLE}
         return Workbench(
@@ -4803,14 +4800,6 @@ class Hub:
                 break
         _set_listen(lines)
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    @staticmethod
-    def _redact(message: str, secrets: Collection[str]) -> str:
-        redacted = message
-        for secret in sorted(secrets, key=len, reverse=True):
-            if secret:
-                redacted = redacted.replace(secret, "[REDACTED]")
-        return redacted
 
     @staticmethod
     def _status(status: RuntimeStatus) -> tuple[ProcessState, Readiness]:

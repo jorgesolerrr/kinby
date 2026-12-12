@@ -13,7 +13,12 @@ from dotenv import dotenv_values
 
 from kinby.contracts import HubSecretName
 from kinby.core.errors import HubSecretNotFound
+from kinby.core.redaction import SecretRegistry
 from kinby.instance.layout import ENV_NAME
+from kinby.plugins.hub import HUB_SCOPES_VARIABLE, HUB_URL_VARIABLE
+
+#: What the hub tells an instance in its environment beside its secrets, and is no secret.
+_ROUTE_VARIABLES = frozenset({HUB_URL_VARIABLE, HUB_SCOPES_VARIABLE})
 
 
 def write_protected(path: Path, body: str) -> None:
@@ -45,12 +50,16 @@ def replace_protected(path: Path, body: str) -> None:
 
 
 class HubSecrets:
-    """The hub secrets, by name, in one protected file beside the instance registry."""
+    """The hub secrets, by name, in one protected file beside the instance registry. Each value
+    is redacted by *redaction* from the moment the hub holds it."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, redaction: SecretRegistry) -> None:
         self._path = path
+        self._redaction = redaction
         # A replacement the process died in the middle of leaves its values in a second copy.
         staging_path(path).unlink(missing_ok=True)
+        for value in self.values().values():
+            redaction.register(value)
 
     def values(self) -> dict[HubSecretName, str]:
         if not self._path.exists():
@@ -59,6 +68,7 @@ class HubSecrets:
 
     def save(self, name: HubSecretName, value: str) -> None:
         """Create or replace one hub secret."""
+        self._redaction.register(value)
         self._write(self.values() | {name: value})
 
     def delete(self, name: HubSecretName) -> None:
@@ -73,14 +83,18 @@ class HubSecrets:
 
 class InstanceSecrets:
     """Each managed instance's and workbench's secrets, in a protected `.env` of its own beside the
-    instance registry, outside the directory its container mounts at /instance (ADR 0139)."""
+    instance registry, outside the directory its container mounts at /instance (ADR 0139). Each
+    value but the hub route's is redacted by *redaction* from the moment the hub holds it."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, redaction: SecretRegistry) -> None:
         self._directory = directory
+        self._redaction = redaction
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         # A replacement the process died in the middle of leaves its values in a second copy.
         for staging in directory.glob("*.replacing"):
             staging.unlink()
+        for path in directory.glob(f"*{ENV_NAME}"):
+            self._register(_read_dotenv(path))
 
     def path(self, instance_id: UUID) -> Path:
         return self._directory / f"{instance_id}{ENV_NAME}"
@@ -90,6 +104,7 @@ class InstanceSecrets:
 
     def write(self, instance_id: UUID, secrets: Mapping[str, str]) -> None:
         """Replace every secret the instance holds with *secrets*."""
+        self._register(secrets)
         replace_protected(self.path(instance_id), _dotenv(secrets))
 
     def merge(self, instance_id: UUID, secrets: Mapping[str, str]) -> None:
@@ -124,6 +139,11 @@ class InstanceSecrets:
 
     def delete(self, instance_id: UUID) -> None:
         self.path(instance_id).unlink(missing_ok=True)
+
+    def _register(self, secrets: Mapping[str, str]) -> None:
+        for name, value in secrets.items():
+            if name not in _ROUTE_VARIABLES:
+                self._redaction.register(value)
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:

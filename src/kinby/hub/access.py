@@ -15,6 +15,7 @@ from kinby.contracts import (
     Scope,
     UpdateToken,
 )
+from kinby.core.redaction import SecretRegistry
 from kinby.hub.registry import HubRegistry
 
 #: The cookie a browser carries after it exchanges the access token at POST /auth/login.
@@ -39,31 +40,42 @@ def new_control_token() -> ControlToken:
 
 
 class HubAccess:
-    """Authenticate the hub's one user by access token or session, and CI by update token."""
+    """Authenticate the hub's one user by access token or session, and CI by update token.
 
-    def __init__(self, registry: HubRegistry) -> None:
+    The registry keeps only their hashes, so *redaction* learns a token when this hub issues it
+    or first accepts it: one `kinby hub token` rotated in another process is accepted before it
+    can show anywhere."""
+
+    def __init__(self, registry: HubRegistry, redaction: SecretRegistry) -> None:
         self._registry = registry
+        self._redaction = redaction
 
     def issue(self) -> AccessToken | None:
         """Generate the access token on first start. A hub that has one keeps it."""
         token = AccessToken(token_urlsafe(_TOKEN_BYTES))
         if self._registry.try_set_access_token_hash(_hashed(token)):
+            self._redaction.register(token)
             return token
         return None
 
     def rotate(self) -> AccessToken:
         """Replace the access token and end every session the old one opened."""
         token = AccessToken(token_urlsafe(_TOKEN_BYTES))
+        self._redaction.register(token)
         self._registry.replace_access_token_hash(_hashed(token))
         return token
 
     def accepts(self, token: AccessToken) -> bool:
         """Compare in constant time, so a failed login tells an attacker nothing."""
-        return _matches(self._registry.access_token_hash(), token)
+        if _matches(self._registry.access_token_hash(), token):
+            self._redaction.register(token)
+            return True
+        return False
 
     def rotate_update_token(self) -> UpdateToken:
         """Issue the update token, replacing any earlier one. The access token stays."""
         token = UpdateToken(token_urlsafe(_TOKEN_BYTES))
+        self._redaction.register(token)
         self._registry.replace_update_token_hash(_hashed(token))
         return token
 
@@ -72,6 +84,7 @@ class HubAccess:
         if self.accepts(AccessToken(token)):
             return HUB_SCOPES
         if _matches(self._registry.update_token_hash(), token):
+            self._redaction.register(token)
             return UPDATE_SCOPES
         return None
 

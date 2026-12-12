@@ -640,6 +640,8 @@ async def _run_hub(
     shutdown_signals = (signal.SIGINT, signal.SIGTERM)
     for shutdown_signal in shutdown_signals:
         loop.add_signal_handler(shutdown_signal, stopping.set)
+    redaction = SecretRegistry()
+    _redact_logs(redaction)
     server = None
     try:
         try:
@@ -654,6 +656,7 @@ async def _run_hub(
                 browser_image=browser_image,
                 browser_network=browser_network,
                 browser_cap=browser_cap,
+                redaction=redaction,
             )
         except (DockerException, HubAlreadyRunning) as exc:
             print(f"Unable to start the Docker-backed hub: {exc}", file=sys.stderr)
@@ -713,7 +716,7 @@ def _rotate_access_token(directory: Path) -> int:
     from kinby.hub import HubAccess, HubRegistry
 
     print("The previous access token and its sessions are now closed:")
-    print(f"access token: {HubAccess(HubRegistry(directory)).rotate()}")
+    print(f"access token: {HubAccess(HubRegistry(directory), SecretRegistry()).rotate()}")
     return 0
 
 
@@ -721,7 +724,8 @@ def _rotate_update_token(directory: Path) -> int:
     from kinby.hub import HubAccess, HubRegistry
 
     print("This token can only run instance updates. Any previous update token is now refused:")
-    print(f"update token: {HubAccess(HubRegistry(directory)).rotate_update_token()}")
+    access = HubAccess(HubRegistry(directory), SecretRegistry())
+    print(f"update token: {access.rotate_update_token()}")
     return 0
 
 
