@@ -698,13 +698,13 @@ export interface Contract {
       command: ManifestSetCommand;
       result: ManifestResult;
     };
+    "mcp.route": {
+      command: McpRouteCommand;
+      result: McpRouteResult;
+    };
     "mcp_registry.search": {
       command: McpRegistrySearchCommand;
       result: McpRegistrySearchResult;
-    };
-    "mcp_sign_in.token": {
-      command: McpSignInTokenCommand;
-      result: McpSignInTokenResult;
     };
     "memory.add": {
       command: MemoryAddCommand;
@@ -2820,6 +2820,16 @@ export interface NewModelPrice {
   output: number;
 }
 /**
+ * Get the hub's route to one of the calling instance's remote MCP servers.
+ */
+export interface McpRouteCommand {
+  server: McpServerName;
+}
+export interface McpRouteResult {
+  token: string;
+  url: string;
+}
+/**
  * Search the MCP Registry, the public catalogue of MCP servers. Only the words reach it, and
  * nothing joins the library.
  */
@@ -2847,16 +2857,6 @@ export interface McpRegistryVariable {
   description: string | null;
   name: string;
   secret: boolean;
-}
-/**
- * Get a current access token for the calling instance's MCP sign-in to one server.
- */
-export interface McpSignInTokenCommand {
-  refused?: string | null;
-  server: McpServerName;
-}
-export interface McpSignInTokenResult {
-  access_token: string;
 }
 export interface MemoryAddCommand {
   body: string;

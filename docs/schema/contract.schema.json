@@ -6292,6 +6292,37 @@
       "title": "McpRegistryVariable",
       "type": "object"
     },
+    "McpRouteCommand": {
+      "additionalProperties": false,
+      "description": "Get the hub's route to one of the calling instance's remote MCP servers.",
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/McpServerName"
+        }
+      },
+      "required": [
+        "server"
+      ],
+      "title": "McpRouteCommand",
+      "type": "object"
+    },
+    "McpRouteResult": {
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "token"
+      ],
+      "title": "McpRouteResult",
+      "type": "object"
+    },
     "McpServer": {
       "additionalProperties": false,
       "description": "An MCP server's definition, as the library keeps it: its entry, and kinby's own fields\nbeside it.",
@@ -6520,44 +6551,6 @@
         "authorization_url"
       ],
       "title": "McpSignInStartResult",
-      "type": "object"
-    },
-    "McpSignInTokenCommand": {
-      "additionalProperties": false,
-      "description": "Get a current access token for the calling instance's MCP sign-in to one server.",
-      "properties": {
-        "refused": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "server": {
-          "$ref": "#/$defs/McpServerName"
-        }
-      },
-      "required": [
-        "server"
-      ],
-      "title": "McpSignInTokenCommand",
-      "type": "object"
-    },
-    "McpSignInTokenResult": {
-      "additionalProperties": false,
-      "properties": {
-        "access_token": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "access_token"
-      ],
-      "title": "McpSignInTokenResult",
       "type": "object"
     },
     "McpStdioEntry": {
@@ -17158,14 +17151,14 @@
           ],
           "type": "object"
         },
-        "mcp_registry.search": {
+        "mcp.route": {
           "additionalProperties": false,
           "properties": {
             "command": {
-              "$ref": "#/$defs/McpRegistrySearchCommand"
+              "$ref": "#/$defs/McpRouteCommand"
             },
             "result": {
-              "$ref": "#/$defs/McpRegistrySearchResult"
+              "$ref": "#/$defs/McpRouteResult"
             }
           },
           "required": [
@@ -17174,14 +17167,14 @@
           ],
           "type": "object"
         },
-        "mcp_sign_in.token": {
+        "mcp_registry.search": {
           "additionalProperties": false,
           "properties": {
             "command": {
-              "$ref": "#/$defs/McpSignInTokenCommand"
+              "$ref": "#/$defs/McpRegistrySearchCommand"
             },
             "result": {
-              "$ref": "#/$defs/McpSignInTokenResult"
+              "$ref": "#/$defs/McpRegistrySearchResult"
             }
           },
           "required": [
@@ -18968,7 +18961,7 @@
         "channel.mute",
         "channel.unmute",
         "notification.raise",
-        "mcp_sign_in.token",
+        "mcp.route",
         "browser.open",
         "browser.run",
         "browser.snapshot",

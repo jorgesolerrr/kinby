@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import socket
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -42,15 +43,22 @@ def hub_at(directory: Path, runtime: FakeRuntime | None = None) -> Hub:
 
 
 @asynccontextmanager
-async def served(hub: Hub, *, web_app: Path | None = None) -> AsyncIterator[Serve]:
+async def served(hub: Hub, *, web_app: Path | None = None, port: int = 0) -> AsyncIterator[Serve]:
     server = HubContractServer(
         hub.dispatcher, hub.access, hub, hub.replies, hub.mcp_sign_ins, web_app
     )
-    address = await server.start(Serve("127.0.0.1", 0))
+    address = await server.start(Serve("127.0.0.1", port))
     try:
         yield address
     finally:
         await server.stop()
+
+
+def free_port() -> int:
+    """A port nothing listens on, for a hub that must know its address before it serves."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 def url(address: Serve, path: str) -> str:

@@ -196,17 +196,25 @@ class McpSignIns:
         return f"/instances/{running.instance_id}"
 
     async def token(
-        self, instance_id: UUID, server: McpServerName, refused: str | None = None
+        self, instance_id: UUID, server: McpServerName, url: str, refused: str | None = None
     ) -> str:
-        """A current access token of the instance's sign-in to *server*, renewed first when it
-        runs out within RENEW_BEFORE or the server *refused* it. One with no refresh token stays
-        until it runs out. A sign-in whose refresh token the server refuses turns pending."""
+        """A current access token of the instance's sign-in to *server* at *url*, renewed first
+        when it runs out within RENEW_BEFORE or the server *refused* it. One with no refresh token
+        stays until it runs out. A sign-in whose refresh token the server refuses, or that was
+        made at another address, turns pending."""
         from kinby.hub.mcp_sign_in_flow import SignedIn, renewed
 
         async with self._renewing[instance_id]:
-            signed_in = self._read(instance_id).get(server)
+            kept = self._read(instance_id)
+            signed_in = kept.get(server)
             if not isinstance(signed_in, SignedIn):
                 raise McpSignInPending(f'MCP server "{server}" needs a sign-in.')
+            if signed_in.url != url:
+                del kept[server]
+                self._write(instance_id, kept)
+                raise McpSignInPending(
+                    f'MCP server "{server}" moved to another address, so it needs a new sign-in.'
+                )
             expires_at = signed_in.expires_at
             ahead = RENEW_BEFORE if signed_in.tokens.refresh_token else timedelta(0)
             if signed_in.tokens.access_token != refused and (
@@ -217,6 +225,8 @@ class McpSignIns:
                 renewal = await renewed(signed_in, self._clock)
             except McpSignInUnreachable as exc:
                 raise McpSignInUnreachable(self._redaction.scrub(str(exc))) from exc
+            if renewal is not None:
+                self._register({server: renewal})
             kept = self._read(instance_id)
             # A sign-in or a sign-out while the renewal ran stands.
             if kept.get(server) == signed_in:
@@ -319,7 +329,7 @@ class McpSignIns:
 
     def _write(self, instance_id: UUID, kept: dict[McpServerName, SignedIn | Failed]) -> None:
         if not kept:
-            self.forget(instance_id)
+            self._path(instance_id).unlink(missing_ok=True)
             return
         self._register(kept)
         from kinby.hub.mcp_sign_in_flow import KEPT

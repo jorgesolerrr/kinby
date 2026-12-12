@@ -25,18 +25,18 @@ from mcp.types import TextContent
 from mcp.types import Tool as McpTool
 
 from kinby.contracts import (
-    MCP_SIGN_IN_TOKEN,
+    MCP_ROUTE,
     ErrorCode,
     McpHttpEntry,
+    McpRouteCommand,
+    McpRouteResult,
     McpServerEntry,
-    McpSignInTokenCommand,
-    McpSignInTokenResult,
     Scope,
 )
 from kinby.instance.skills_lock import LockedMcpServer
 from kinby.plugins.errors import exception_message
 from kinby.plugins.hub import HUB_SCOPES_VARIABLE, HUB_URL_VARIABLE, HubRefused, call_hub
-from kinby.plugins.mcp import filled
+from kinby.plugins.mcp import filled, needed_variables
 from kinby.plugins.tools import Tool
 
 #: How long one server may take to start and list its tools at turn start.
@@ -61,14 +61,25 @@ async def connected_server(
     source: Path,
     stack: AsyncExitStack,
 ) -> ConnectedServer:
-    """The server *pick* names, its entry filled from *secrets*, connected until *stack* closes,
-    with the hub's access token when it asks for a sign-in. A server that does not start or list
-    its tools raises NotConnected, and one whose sign-in the hub does not hold, SignInNeeded."""
-    auth = _HubToken(name, await _hub_token(name)) if pick.needs_sign_in else None
+    """The server *pick* names, connected until *stack* closes. A remote server is reached
+    through the hub's route to it when the instance holds one, and the hub adds its
+    credentials; otherwise the entry is filled from *secrets*. A server that does not start or
+    list its tools raises NotConnected, one whose sign-in the hub does not hold SignInNeeded,
+    and one missing a variable VariablesMissing."""
+    entry = pick.server.entry
+    route = None
+    if isinstance(entry, McpHttpEntry) and _holds_mcp_route():
+        route = _HubRoute(name, await _hub_route(name))
+    elif pick.needs_sign_in:
+        raise SignInNeeded
+    elif missing := sorted(
+        variable for variable in needed_variables(entry) if not secrets.get(variable)
+    ):
+        raise VariablesMissing(missing)
     try:
-        client, listed = await _connect(pick.server.entry, secrets, auth, stack)
+        client, listed = await _connect(entry, secrets, route, stack)
     except NotConnected:
-        if auth is not None and auth.pending:
+        if route is not None and route.pending:
             raise SignInNeeded from None
         raise
     return ConnectedServer(
@@ -85,50 +96,62 @@ class SignInNeeded(Exception):
     """The hub holds no sign-in to the server that the server accepts."""
 
 
-async def _hub_token(server: str, refused: str | None = None) -> str:
-    """A current access token for the instance's sign-in to *server*, from its hub route, the
-    server having *refused* the one before."""
+class VariablesMissing(Exception):
+    """The instance's secrets lack variables the server's entry needs."""
+
+    def __init__(self, variables: list[str]) -> None:
+        super().__init__(", ".join(variables))
+        self.variables = variables
+
+
+def _holds_mcp_route() -> bool:
     granted = os.environ.get(HUB_SCOPES_VARIABLE, "").split(",")
-    if not os.environ.get(HUB_URL_VARIABLE) or Scope.MCP_TOKEN not in granted:
-        raise SignInNeeded
-    command = McpSignInTokenCommand(server=server, refused=refused)
+    return bool(os.environ.get(HUB_URL_VARIABLE)) and Scope.MCP_ROUTE in granted
+
+
+async def _hub_route(server: str) -> McpRouteResult:
+    """The hub's route to *server*, from the instance's hub route."""
+    command = McpRouteCommand(server=server)
     try:
         answer = await call_hub(
-            MCP_SIGN_IN_TOKEN.name, command.model_dump(mode="json"), "the MCP sign-in"
+            MCP_ROUTE.name, command.model_dump(mode="json"), "the MCP server's route"
         )
     except HubRefused as refusal:
-        if refusal.error.code is ErrorCode.MCP_SIGN_IN_PENDING:
-            raise SignInNeeded from refusal
+        match refusal.error.code:
+            case ErrorCode.MCP_SIGN_IN_PENDING:
+                raise SignInNeeded from refusal
+            case ErrorCode.INVALID_SETUP:
+                raise VariablesMissing(sorted(refusal.error.fields)) from refusal
         raise NotConnected(str(refusal)) from refusal
     except ConnectionError as exc:
         raise NotConnected(str(exc)) from exc
-    return McpSignInTokenResult.model_validate(answer).access_token
+    return McpRouteResult.model_validate(answer)
 
 
-class _HubToken(httpx2.Auth):
-    """The hub's access token for one MCP sign-in, held in memory only. A request the server
-    refuses it on is sent once more with the token the hub gives next."""
+class _HubRoute(httpx2.Auth):
+    """The hub's route to one server, its token held in memory only. A request the hub refuses
+    is sent once more with the token of the route the hub gives next."""
 
-    def __init__(self, server: str, token: str) -> None:
+    def __init__(self, server: str, route: McpRouteResult) -> None:
         self._server = server
-        self._token = token
-        #: Whether the hub said the sign-in needs a new one once the server refused its token.
+        self.url = route.url
+        self._token = route.token
+        #: Whether the hub said the sign-in needs a new one once the route was refused.
         self.pending = False
 
     async def async_auth_flow(
         self, request: httpx2.Request
     ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
-        sent = self._token
-        request.headers["Authorization"] = f"Bearer {sent}"
+        request.headers["Authorization"] = f"Bearer {self._token}"
         response = yield request
         if response.status_code != 401:
             return
         try:
-            self._token = await _hub_token(self._server, refused=sent)
+            self._token = (await _hub_route(self._server)).token
         except SignInNeeded:
             self.pending = True
             return
-        except NotConnected:
+        except NotConnected, VariablesMissing:
             return
         request.headers["Authorization"] = f"Bearer {self._token}"
         yield request
@@ -164,7 +187,7 @@ class _Stderr:
 async def _connect(
     entry: McpServerEntry,
     secrets: Mapping[str, str],
-    auth: httpx2.Auth | None,
+    route: _HubRoute | None,
     stack: AsyncExitStack,
 ) -> tuple[Client, list[McpTool]]:
     """A client of the server *entry* defines that *stack* closes, and every tool it lists. A
@@ -175,7 +198,7 @@ async def _connect(
         async with asyncio.timeout(CONNECT_SECONDS), AsyncExitStack() as connecting:
             connecting.callback(stderr.close)
             client = await connecting.enter_async_context(
-                Client(_transport(entry, secrets, auth, stderr.file, connecting))
+                Client(_transport(entry, secrets, route, stderr.file, connecting))
             )
             listed: list[McpTool] = []
             cursor: str | None = None
@@ -199,26 +222,35 @@ async def _connect(
 def _transport(
     entry: McpServerEntry,
     secrets: Mapping[str, str],
-    auth: httpx2.Auth | None,
+    route: _HubRoute | None,
     stderr: TextIO,
     stack: AsyncExitStack,
 ) -> Transport:
-    """How to reach the server *entry* defines, each of its values filled from *secrets*: its
-    URL with its headers and *auth*, or its command over stdio with only the env it declares and
-    its stderr to *stderr*. *stack* closes the HTTP client a remote server is reached with."""
+    """How to reach the server *entry* defines: the hub's *route* to it, or else, each of its
+    values filled from *secrets*, its URL with its headers, or its command over stdio with only
+    the env it declares and its stderr to *stderr*. *stack* closes the HTTP client a remote
+    server is reached with."""
+    if route is not None:
+        return _http(route.url, {}, route, stack)
     if isinstance(entry, McpHttpEntry):
         headers = {name: filled(value, secrets) for name, value in entry.headers.items()}
-        http_client = create_mcp_http_client(headers=headers, auth=auth)
-        # The SDK closes only a client it made, and one left to the garbage collector has its
-        # sockets closed behind the event loop's back (#1567).
-        stack.push_async_callback(http_client.aclose)
-        return streamable_http_client(filled(entry.url, secrets), http_client=http_client)
+        return _http(filled(entry.url, secrets), headers, None, stack)
     parameters = StdioServerParameters(
         command=entry.command,
         args=[filled(arg, secrets) for arg in entry.args],
         env={name: filled(value, secrets) for name, value in entry.env.items()},
     )
     return stdio_client(parameters, errlog=stderr)
+
+
+def _http(
+    url: str, headers: Mapping[str, str], auth: httpx2.Auth | None, stack: AsyncExitStack
+) -> Transport:
+    http_client = create_mcp_http_client(headers=dict(headers), auth=auth)
+    # The SDK closes only a client it made, and one left to the garbage collector has its
+    # sockets closed behind the event loop's back (#1567).
+    stack.push_async_callback(http_client.aclose)
+    return streamable_http_client(url, http_client=http_client)
 
 
 def _adapted(

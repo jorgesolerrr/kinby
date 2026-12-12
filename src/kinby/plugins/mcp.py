@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,10 +62,16 @@ async def mcp_tools(
         yield McpTools()
         return
     # The MCP SDK loads only in an instance that picked a server.
-    from kinby.plugins.mcp_connection import NotConnected, SignInNeeded, connected_server
+    from kinby.plugins.mcp_connection import (
+        NotConnected,
+        SignInNeeded,
+        VariablesMissing,
+        connected_server,
+    )
     from kinby.plugins.tool_search import SearchableGroup
 
-    # A hub hands its instance's secrets in through the container's environment. A local
+    # A hub hands its instance's secrets in through the container's environment, all but those
+    # only its remote servers name, which it keeps and adds as it carries their calls. A local
     # instance no hub manages has its .env loaded into it at boot and before each turn, never
     # over a value already there (ADR 0139).
     secrets = dict(os.environ)
@@ -78,19 +84,15 @@ async def mcp_tools(
     raised: Exception | None = None
     async with AsyncExitStack() as stack:
         for name, pick in sorted(picks.items()):
-            if missing := sorted(
-                variable
-                for variable in needed_variables(pick.server.entry)
-                if not secrets.get(variable)
-            ):
-                failures[name] = (
-                    f'MCP server "{name}" needs {", ".join(missing)}, which the instance\'s '
-                    "secrets lack, so the turn ran without it."
-                )
-                continue
             states = started.get(name) or pick.states()
             try:
                 server = await connected_server(name, pick, secrets, source, stack)
+            except VariablesMissing as missing:
+                failures[name] = (
+                    f'MCP server "{name}" needs {missing}, which the instance\'s secrets lack, '
+                    "so the turn ran without it."
+                )
+                continue
             except SignInNeeded:
                 failures[name] = f'MCP server "{name}" needs a sign-in, so the turn ran without it.'
                 continue
@@ -122,11 +124,29 @@ async def mcp_tools(
 def needed_variables(entry: McpServerEntry) -> set[str]:
     """The variables *entry*'s values name with no default, which the instance's secrets must
     hold before the server starts."""
+    return {match[1] for match in _named(entry) if match[2] is None}
+
+
+def hub_only_variables(entries: Iterable[McpServerEntry]) -> set[str]:
+    """The variables the remote servers among *entries* name, in their URL, headers or OAuth
+    client secret, and no local one does. The hub fills them as it carries the remote servers'
+    calls or runs their sign-ins, so the instance never needs them."""
+    remote: set[str] = set()
+    local: set[str] = set()
+    for entry in entries:
+        named = remote if isinstance(entry, McpHttpEntry) else local
+        named.update(match[1] for match in _named(entry))
+        if isinstance(entry, McpHttpEntry) and entry.oauth and entry.oauth.client_secret:
+            remote.update(match[1] for match in _VARIABLE.finditer(entry.oauth.client_secret))
+    return remote - local
+
+
+def _named(entry: McpServerEntry) -> Iterator[re.Match[str]]:
     if isinstance(entry, McpHttpEntry):
         values = [entry.url, *entry.headers.values()]
     else:
         values = [*entry.args, *entry.env.values()]
-    return {match[1] for value in values for match in _VARIABLE.finditer(value) if match[2] is None}
+    return (match for value in values for match in _VARIABLE.finditer(value))
 
 
 def filled(value: str, secrets: Mapping[str, str]) -> str:

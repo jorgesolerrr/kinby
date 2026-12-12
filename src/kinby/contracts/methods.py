@@ -166,11 +166,11 @@ from kinby.contracts.models import (
     ManifestSetCommand,
     McpRegistrySearchCommand,
     McpRegistrySearchResult,
+    McpRouteCommand,
+    McpRouteResult,
     McpServerResult,
     McpSignInSetup,
     McpSignInStartResult,
-    McpSignInTokenCommand,
-    McpSignInTokenResult,
     MemoryAddCommand,
     MemoryCorrectCommand,
     MemoryForgetCommand,
@@ -882,9 +882,7 @@ NOTIFICATION_RAISE = Method(
     NotificationRaiseCommand,
     NotificationRaiseResult,
 )
-MCP_SIGN_IN_TOKEN = Method(
-    "mcp_sign_in.token", Scope.MCP_TOKEN, McpSignInTokenCommand, McpSignInTokenResult
-)
+MCP_ROUTE = Method("mcp.route", Scope.MCP_ROUTE, McpRouteCommand, McpRouteResult)
 BROWSER_OPEN = Method("browser.open", Scope.BROWSER_OPEN, BrowserOpenCommand, BrowserOpenResult)
 BROWSER_RUN = Method("browser.run", Scope.BROWSER_OPEN, BrowserRunCommand, BrowserPage)
 BROWSER_SNAPSHOT = Method(
@@ -1136,7 +1134,7 @@ METHODS = (
     CHANNEL_MUTE,
     CHANNEL_UNMUTE,
     NOTIFICATION_RAISE,
-    MCP_SIGN_IN_TOKEN,
+    MCP_ROUTE,
     BROWSER_OPEN,
     BROWSER_RUN,
     BROWSER_SNAPSHOT,

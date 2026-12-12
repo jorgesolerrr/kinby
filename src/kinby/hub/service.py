@@ -139,8 +139,8 @@ from kinby.contracts import (
     LINE_SETUP_DESCRIBE,
     LINE_UPDATE,
     MCP_REGISTRY_SEARCH,
-    MCP_SIGN_IN_TOKEN,
-    MCP_TOKEN_SCOPES,
+    MCP_ROUTE,
+    MCP_ROUTE_SCOPES,
     MEMORY_OPEN,
     MEMORY_SEARCH,
     NOTIFICATION_LIST,
@@ -304,12 +304,13 @@ from kinby.contracts import (
     McpHttpEntry,
     McpRegistrySearchCommand,
     McpRegistrySearchResult,
+    McpRouteCommand,
+    McpRouteResult,
+    McpServerEntry,
     McpServerFailed,
     McpServerName,
     McpSignInSetup,
     McpSignInStartResult,
-    McpSignInTokenCommand,
-    McpSignInTokenResult,
     MemoryOpenCommand,
     MemorySearchCommand,
     Method,
@@ -414,6 +415,7 @@ from kinby.core.errors import (
     ManagedInstanceNotFound,
     McpServerNotFound,
     McpSignInFailed,
+    McpSignInPending,
     NameTaken,
     NotAnIntake,
     PermissionDenied,
@@ -449,6 +451,7 @@ from kinby.hub.control import (
 )
 from kinby.hub.factories import FactoryStore
 from kinby.hub.library import Library
+from kinby.hub.mcp_proxy import McpRouteTokens, McpUpstream, RouteRefused
 from kinby.hub.mcp_registry import REGISTRY_URL, search
 from kinby.hub.mcp_sign_ins import McpSignIns
 from kinby.hub.models import (
@@ -524,8 +527,8 @@ from kinby.plugins.hub import (
 )
 from kinby.plugins.intake import run_line_intake
 from kinby.plugins.lines import change_factory, requested_change
-from kinby.plugins.mcp import failed_mcp_servers, needed_variables
-from kinby.plugins.routines import HmacSignalConfig, TokenSignalConfig
+from kinby.plugins.mcp import failed_mcp_servers, filled, hub_only_variables, needed_variables
+from kinby.plugins.routines import HmacSignalConfig, TokenSignalConfig, routine_secrets
 from kinby.setup import (
     API_KEY_FIELD,
     BEHAVIOR_PROMPT_FIELD,
@@ -1035,6 +1038,7 @@ class Hub:
             self.mcp_sign_ins = McpSignIns(
                 self.directory / "mcp-sign-ins", self.vault.key, clock, self.redaction
             )
+            self.mcp_routes = McpRouteTokens(clock)
             self._approvals: dict[UUID, RelayedApprovals] = {}
             self.channels = Channels(
                 self.registry,
@@ -1240,7 +1244,7 @@ class Hub:
         return (
             NOTIFICATION_SCOPES
             | LINE_SCOPES
-            | MCP_TOKEN_SCOPES
+            | MCP_ROUTE_SCOPES
             | (HOME_SCOPES if record.home else frozenset())
             | (BROWSER_SCOPES if self._browser_on(manifest) else frozenset())
         )
@@ -1274,8 +1278,8 @@ class Hub:
             dispatcher.register(
                 NOTIFICATION_RAISE, partial(self.outbox.raise_notification, instance_id)
             )
-        if Scope.MCP_TOKEN in scopes:
-            dispatcher.register(MCP_SIGN_IN_TOKEN, partial(self.mcp_sign_in_token, instance_id))
+        if Scope.MCP_ROUTE in scopes:
+            dispatcher.register(MCP_ROUTE, partial(self.mcp_route, instance_id))
         if Scope.LINE_INTAKE in scopes:
             dispatcher.register(LINE_INTAKE, partial(self.line_intake, instance_id))
         if Scope.LINE_OWNER in scopes:
@@ -1774,9 +1778,46 @@ class Hub:
             image=image,
             storage=storage,
             command=command,
-            env=self.instance_secrets.values(record.instance_id),
+            env=self._container_environment(record),
             port=_INSTANCE_PORT,
         )
+
+    def _container_environment(self, record: ManagedInstance) -> dict[str, str]:
+        """The instance's secrets its container holds: all but those only its remote MCP servers
+        name, which the hub fills as it carries their calls (ADR 0139). One the instance itself
+        reads stays: kinby's own, its instance code's, its routines' signal secrets and model keys,
+        its manifest models' keys and its search key."""
+        manifest = self._manifest(record)
+        read = {
+            CONTROL_TOKEN_VARIABLE,
+            HUB_URL_VARIABLE,
+            HUB_SCOPES_VARIABLE,
+            *self._code_secrets(record),
+            *routine_secrets(record.path),
+        }
+        if manifest is not None:
+            models = manifest.models
+            read.update(
+                api_key_variable(model)
+                for model in (models.main, models.recap, models.embed)
+                if model
+            )
+            read.add(manifest.tools.search_key or "")
+        # The hub fills a remote server's values from the library's definition, while a local
+        # server runs the copy its lock holds until an update brings it up to the library's.
+        remote = [
+            entry
+            for entry in self._approved_mcp_entries(record).values()
+            if isinstance(entry, McpHttpEntry)
+        ]
+        local = [
+            pick.server.entry
+            for pick in self._mcp_picks(record).values()
+            if not isinstance(pick.server.entry, McpHttpEntry)
+        ]
+        hub_only = hub_only_variables([*remote, *local]) - read
+        held = self.instance_secrets.values(record.instance_id)
+        return {name: value for name, value in held.items() if name not in hub_only}
 
     async def _discard_failed_create(
         self,
@@ -1991,9 +2032,7 @@ class Hub:
         description = await self._runtime.describe(record.runtime_id)
         if description is None or description.secrets_digest is None:
             return False
-        return description.secrets_digest != secrets_digest(
-            self.instance_secrets.values(record.instance_id)
-        )
+        return description.secrets_digest != secrets_digest(self._container_environment(record))
 
     async def start_login(self, command: InstanceLoginStartCommand) -> LifecycleOperationResult:
         """Sign one of the instance's subscription logins in, or return the one running.
@@ -2393,7 +2432,7 @@ class Hub:
         if (
             pick is None
             or not pick.needs_sign_in
-            or not isinstance(entry := pick.server.entry, McpHttpEntry)
+            or (entry := self._remote_mcp_entry(record, command.server)) is None
         ):
             raise McpServerNotFound(
                 f'The instance picks no MCP server "{command.server}" that asks for a sign-in.'
@@ -2413,18 +2452,70 @@ class Hub:
             )
         )
 
-    async def mcp_sign_in_token(
-        self, instance_id: UUID, command: McpSignInTokenCommand
-    ) -> McpSignInTokenResult:
-        """A current access token for the instance's sign-in to one server it picked."""
-        pick = self._mcp_picks(self._active_instance(instance_id)).get(command.server)
-        if pick is None or not pick.needs_sign_in:
-            raise McpServerNotFound(
-                f'The instance picks no MCP server "{command.server}" that asks for a sign-in.'
-            )
-        return McpSignInTokenResult(
-            access_token=await self.mcp_sign_ins.token(instance_id, command.server, command.refused)
+    async def mcp_route(self, instance_id: UUID, command: McpRouteCommand) -> McpRouteResult:
+        """The hub's route to one remote MCP server the instance picked, and a route token for
+        it. The route is refused while the server's sign-in is pending, or the instance's
+        secrets lack a variable its entry needs."""
+        record = self._active_instance(instance_id)
+        entry = self._remote_mcp_entry(record, command.server)
+        if entry is None:
+            raise McpServerNotFound(f'The instance picks no remote MCP server "{command.server}".')
+        held = self.instance_secrets.values(instance_id)
+        if missing := sorted(
+            variable for variable in needed_variables(entry) if not held.get(variable)
+        ):
+            raise InvalidSetup(dict.fromkeys(missing, "The instance's secrets lack it."))
+        if (
+            self._mcp_picks(record)[command.server].needs_sign_in
+            and self.mcp_sign_ins.setup(instance_id, command.server).state
+            is not LoginState.SIGNED_IN
+        ):
+            raise McpSignInPending(f'MCP server "{command.server}" needs a sign-in.')
+        return McpRouteResult(
+            url=f"{self._private_url}/instances/{instance_id}/mcp/{command.server}",
+            token=self.mcp_routes.issue(instance_id, command.server),
         )
+
+    def mcp_upstream(
+        self, instance_id: UUID, server: McpServerName, token: str | None
+    ) -> McpUpstream | RouteRefused:
+        """Where the route token *token* carries the instance's calls to *server*, with the
+        credentials the hub adds, or why it carries none."""
+        if (refused := self.mcp_routes.refused(token, instance_id, server)) is not None:
+            return refused
+        record = self.registry.instance(instance_id)
+        if record is None or not record.active:
+            return RouteRefused.FORBIDDEN
+        entry = self._remote_mcp_entry(record, server)
+        if entry is None:
+            return RouteRefused.FORBIDDEN
+        held = self.instance_secrets.values(instance_id)
+        url = filled(entry.url, held)
+        return McpUpstream(
+            url=url,
+            headers={name: filled(value, held) for name, value in entry.headers.items()},
+            access_token=(
+                partial(self.mcp_sign_ins.token, instance_id, server, url)
+                if self._mcp_picks(record)[server].needs_sign_in
+                else None
+            ),
+        )
+
+    def _remote_mcp_entry(
+        self, record: ManagedInstance, server: McpServerName
+    ) -> McpHttpEntry | None:
+        entry = self._approved_mcp_entries(record).get(server)
+        return entry if isinstance(entry, McpHttpEntry) else None
+
+    def _approved_mcp_entries(self, record: ManagedInstance) -> dict[McpServerName, McpServerEntry]:
+        """The definition of each MCP server the instance picked, as the hub's library holds it.
+        The instance can write its own lock, so the hub fills its secrets only into what its
+        library defines. A pick the library no longer holds has none."""
+        return {
+            name: server.entry
+            for name in self._mcp_picks(record)
+            if (server := self.library.mcp_server(name)) is not None
+        }
 
     async def sign_out_of_mcp_server(self, command: InstanceMcpSignOutCommand) -> McpSignInSetup:
         record = self._active_instance(command.instance_id)
@@ -2618,7 +2709,7 @@ class Hub:
                 instance_id=record.runtime_id,
                 image=record.image_id or "",
                 storage=record.storage,
-                env=self.instance_secrets.values(record.instance_id),
+                env=self._container_environment(record),
                 port=_INSTANCE_PORT,
             )
         )
