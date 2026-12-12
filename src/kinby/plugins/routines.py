@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, Json, JsonValue  # noqa: TID2
 from kinby.contracts import CronSchedule, PermissionMode, RoutineName, SignalAuth, Warning
 from kinby.core.pricing import instance_prices
 from kinby.frontmatter import parse_frontmatter, required_string
-from kinby.instance import Budgets, Instance, ModelName, Models
+from kinby.instance import Budgets, Instance, ModelName, Models, api_key_variable
 from kinby.instance.layout import ROUTINE_CODE_FILE, ROUTINE_FILE, ROUTINES_DIR
 from kinby.instance.permissions import GatePolicy, constrain_mode, load_permissions
 from kinby.plugins.intake import intake_tools
@@ -167,9 +167,9 @@ def load_routine(instance: Instance, name: RoutineName) -> Routine | None:
     return load_routine_file(path, load_permissions(instance), instance)
 
 
-def signal_secrets(instance_path: Path) -> set[str]:
-    """The variables the instance's routines name as their signals' secrets. A routine file that
-    does not parse names none."""
+def routine_secrets(instance_path: Path) -> set[str]:
+    """The variables the instance's routines name: their signals' secrets and their own models'
+    API keys. A routine file that does not parse names none."""
     named: set[str] = set()
     for path in _routine_paths(instance_path):
         try:
@@ -179,6 +179,8 @@ def signal_secrets(instance_path: Path) -> set[str]:
             continue
         if raw.signal is not None and raw.signal.secret:
             named.add(raw.signal.secret)
+        if raw.model is not None:
+            named.add(api_key_variable(raw.model))
     return named
 
 

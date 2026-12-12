@@ -329,13 +329,15 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
             LOCAL_KEY="local",
             COCKPIT_SECRET="client",
             ANTHROPIC_API_KEY="recap",
+            GOOGLE_API_KEY="routine-model",
             HOOK_SECRET="hook",
         )
         directory = hub.instances_directory / str(created.instance_id)
         hook = directory / ROUTINES_DIR / "hook" / ROUTINE_FILE
         hook.parent.mkdir(parents=True)
         hook.write_text(
-            "---\ndescription: Hook\nsignal:\n  secret: HOOK_SECRET\n---\nHandle it.\n",
+            "---\ndescription: Hook\nmodel: google:gemini-2.5-flash\n"
+            "signal:\n  secret: HOOK_SECRET\n---\nHandle it.\n",
             encoding="utf-8",
         )
         manifest = hub.instances_directory / str(created.instance_id) / MANIFEST_NAME
@@ -353,6 +355,7 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
                 "url": "http://127.0.0.1:1/mcp",
                 "headers": {
                     "X-Recap-Key": "${ANTHROPIC_API_KEY}",
+                    "X-Routine-Model": "${GOOGLE_API_KEY}",
                     "X-Hook": "${HOOK_SECRET}",
                     "X-Control": "${KINBY_CONTROL_TOKEN}",
                     "X-Local": "${LOCAL_KEY}",
@@ -391,6 +394,7 @@ def test_a_secret_only_remote_servers_name_stays_out_of_the_instances_container(
     assert "COCKPIT_SECRET" not in environment
     assert (environment["ECHO_PORT"], environment["LOCAL_KEY"]) == ("1", "local")
     assert environment["ANTHROPIC_API_KEY"] == "recap"
+    assert environment["GOOGLE_API_KEY"] == "routine-model"
     assert environment["HOOK_SECRET"] == "hook"
     assert environment["KINBY_CONTROL_TOKEN"]
 

@@ -528,7 +528,7 @@ from kinby.plugins.hub import (
 from kinby.plugins.intake import run_line_intake
 from kinby.plugins.lines import change_factory, requested_change
 from kinby.plugins.mcp import failed_mcp_servers, filled, hub_only_variables, needed_variables
-from kinby.plugins.routines import HmacSignalConfig, TokenSignalConfig, signal_secrets
+from kinby.plugins.routines import HmacSignalConfig, TokenSignalConfig, routine_secrets
 from kinby.setup import (
     API_KEY_FIELD,
     BEHAVIOR_PROMPT_FIELD,
@@ -1785,15 +1785,15 @@ class Hub:
     def _container_environment(self, record: ManagedInstance) -> dict[str, str]:
         """The instance's secrets its container holds: all but those only its remote MCP servers
         name, which the hub fills as it carries their calls (ADR 0139). One the instance itself
-        reads stays: kinby's own, its instance code's, its routines' signal secrets, its models'
-        keys and its search key."""
+        reads stays: kinby's own, its instance code's, its routines' signal secrets and model keys,
+        its manifest models' keys and its search key."""
         manifest = self._manifest(record)
         read = {
             CONTROL_TOKEN_VARIABLE,
             HUB_URL_VARIABLE,
             HUB_SCOPES_VARIABLE,
             *self._code_secrets(record),
-            *signal_secrets(record.path),
+            *routine_secrets(record.path),
         }
         if manifest is not None:
             models = manifest.models
