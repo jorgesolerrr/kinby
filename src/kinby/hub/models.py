@@ -40,6 +40,8 @@ class InstanceSpec:
     command: Sequence[str] = ("serve",)
     env: Mapping[str, str] = field(default_factory=dict)
     port: int = 8787
+    #: A workbench's container runs under the workbench limits, not an instance's.
+    workbench: bool = False
 
 
 @dataclass(frozen=True)

@@ -8,7 +8,13 @@ import docker
 from kinby.core.redaction import SecretRegistry
 from kinby.hub.browser import BrowserLimits
 from kinby.hub.control import HttpInstanceControl
-from kinby.hub.docker import DockerBrowserRuntime, DockerImageBackend, DockerRuntime
+from kinby.hub.docker import (
+    BUILT_IN_LIMITS,
+    DockerBrowserRuntime,
+    DockerImageBackend,
+    DockerRuntime,
+    ResourceLimits,
+)
 from kinby.hub.images import ImagePreparer
 from kinby.hub.registry import HubRegistry
 from kinby.hub.service import Hub
@@ -26,19 +32,23 @@ def build_docker_hub(
     browser_network: str = "kinby_browser",
     browser_cap: int = BrowserLimits.cap,
     redaction: SecretRegistry | None = None,
+    limits: ResourceLimits = BUILT_IN_LIMITS,
 ) -> Hub:
     """A hub whose browser-on instances get browsers on a service it runs from *browser_image*,
-    when it names one, and whose secrets *redaction* learns."""
+    when it names one, whose secrets *redaction* learns, and whose containers run under
+    *limits*."""
     directory = Path(directory).resolve()
     registry = HubRegistry(directory)
     client = docker.from_env()
     hub_id = registry.hub_id()
     redaction = redaction if redaction is not None else SecretRegistry()
-    runtime = DockerRuntime(hub_id, network=network, client=client, redaction=redaction)
+    runtime = DockerRuntime(
+        hub_id, network=network, client=client, redaction=redaction, limits=limits
+    )
     images = ImagePreparer(
         source_directory,
         registry,
-        DockerImageBackend(hub_id, client),
+        DockerImageBackend(hub_id, client, limits=limits),
     )
     return Hub(
         directory,
@@ -50,7 +60,7 @@ def build_docker_hub(
         public_url=public_url,
         browser=(
             DockerBrowserRuntime(
-                hub_id, image=browser_image, network=browser_network, client=client
+                hub_id, image=browser_image, network=browser_network, client=client, limits=limits
             )
             if browser_image is not None
             else None

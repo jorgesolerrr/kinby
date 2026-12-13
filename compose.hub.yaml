@@ -23,6 +23,12 @@ services:
       - --public-url=https://${KINBY_DOMAIN:?set KINBY_DOMAIN in .env next to compose.hub.yaml}
       - --browser-image=kinby-hub
       - --browser-network=kinby_browser
+    # The containers the hub creates run under built-in memory and process limits by kind
+    # (ADR 0139). A smaller or larger host overrides one under `environment:` with
+    # KINBY_HUB_{INSTANCE,WORKBENCH,BROWSER,SETUP}_{MEMORY,PIDS}, such as
+    # KINBY_HUB_WORKBENCH_MEMORY: 8g.
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - type: bind
         source: ${KINBY_HUB_DIR:?set KINBY_HUB_DIR to the hub directory on the Docker host}
@@ -32,6 +38,9 @@ services:
         source: .
         target: /source
         read_only: true
+      # Trust boundary: the Docker socket is root on the host. The hub builds images and
+      # creates containers with host bind mounts through it, so whoever controls the hub
+      # controls the host. No socket proxy narrows that (ADR 0139).
       - type: bind
         source: /var/run/docker.sock
         target: /var/run/docker.sock
@@ -64,6 +73,8 @@ networks:
   # Instances join this network. Caddy stays on kinby_public, and instance ports are
   # not published, so a client reaches an instance through the hub's relay. This is a
   # normal bridge, so the instance can still reach model providers, git, and GitHub.
+  # Trust boundary: egress is open. Instances and workbenches reach any address on the
+  # internet, and no allowlist stands between them and it (ADR 0139).
   kinby_private:
     name: kinby_private
   # The browser service runs alone on this network with the hub, so it reaches no instance.

@@ -30,6 +30,7 @@ from kinby.hub import (
     SetupSpec,
     secrets_digest,
 )
+from kinby.hub.docker import ContainerLimits, DockerBrowserRuntime, ResourceLimits
 from kinby.setup import vanilla_description
 from tests.test_hub import hub_client, started_instance
 
@@ -90,6 +91,9 @@ class FakeContainers:
         self.options = options
         self.thread_id = threading.get_ident()
         return self.creates or object()
+
+    def run(self, image: object, command: object = None, **options: object) -> object:
+        return self.create(image, command, **options)
 
     def get(self, name: str) -> FakeContainer:
         found = self.named.get(name, self.container)
@@ -252,6 +256,124 @@ def test_an_instance_container_runs_an_init_that_reaps_orphaned_processes():
     assert client.containers.options["init"] is True
 
 
+def confinement(options: dict[str, object]) -> dict[str, object]:
+    """The capability, privilege, and resource options a container was created with."""
+    confining = ("cap_drop", "security_opt", "mem_limit", "pids_limit", "nano_cpus", "cpu_quota")
+    return {key: options[key] for key in confining if key in options}
+
+
+def test_instance_and_workbench_containers_drop_every_capability_under_their_own_limits():
+    client = FakeDockerClient()
+    runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
+
+    asyncio.run(runtime.create(InstanceSpec(instance_id="alice", image="sha256:selected")))
+    instance = confinement(client.containers.options)
+    asyncio.run(
+        runtime.create(InstanceSpec(instance_id="bench", image="sha256:selected", workbench=True))
+    )
+    workbench = confinement(client.containers.options)
+
+    # Docker's default seccomp profile stays on, and CPU stays uncapped.
+    assert instance == {
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "mem_limit": "2g",
+        "pids_limit": 256,
+    }
+    assert workbench == {
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "mem_limit": "4g",
+        "pids_limit": 512,
+    }
+
+
+def test_a_hub_given_other_limits_creates_its_containers_under_them():
+    client = FakeDockerClient()
+    limits = ResourceLimits(
+        instance=ContainerLimits(memory="512m", pids=64),
+        workbench=ContainerLimits(memory="8g", pids=1024),
+    )
+    runtime = DockerRuntime(
+        "hub-id", network="kinby_private", client=cast(DockerClient, client), limits=limits
+    )
+
+    asyncio.run(runtime.create(InstanceSpec(instance_id="alice", image="sha256:selected")))
+    instance = confinement(client.containers.options)
+    asyncio.run(
+        runtime.create(InstanceSpec(instance_id="bench", image="sha256:selected", workbench=True))
+    )
+    workbench = confinement(client.containers.options)
+
+    assert (instance["mem_limit"], instance["pids_limit"]) == ("512m", 64)
+    assert (workbench["mem_limit"], workbench["pids_limit"]) == ("8g", 1024)
+
+
+def test_the_browser_service_drops_every_capability_under_its_own_limits(monkeypatch):
+    class Writer:
+        def close(self) -> None:
+            return None
+
+    async def listening(host: str, port: int) -> tuple[None, Writer]:
+        return None, Writer()
+
+    monkeypatch.setattr(asyncio, "open_connection", listening)
+    client = FakeDockerClient()
+    browser = DockerBrowserRuntime(
+        "hub-id", image="kinby-hub", network="kinby_browser", client=cast(DockerClient, client)
+    )
+    smaller = DockerBrowserRuntime(
+        "hub-id",
+        image="kinby-hub",
+        network="kinby_browser",
+        client=cast(DockerClient, client),
+        limits=ResourceLimits(browser=ContainerLimits(memory="1g", pids=128)),
+    )
+
+    asyncio.run(browser.start())
+    default = confinement(client.containers.options)
+    asyncio.run(smaller.start())
+    overridden = confinement(client.containers.options)
+
+    assert default == {
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "mem_limit": "3g",
+        "pids_limit": 512,
+    }
+    assert (overridden["mem_limit"], overridden["pids_limit"]) == ("1g", 128)
+
+
+def test_inspection_and_setup_containers_follow_the_setup_limits_a_hub_is_given():
+    smaller = ResourceLimits(setup=ContainerLimits(memory="256m", pids=32))
+    client = FakeDockerClient()
+    client.containers.creates = FakeInspectionContainer(
+        stdout=vanilla_description().model_dump_json().encode()
+    )
+    backend = DockerImageBackend("hub-id", cast(DockerClient, client), limits=smaller)
+    asyncio.run(backend.describe("sha256:selected"))
+    inspection = confinement(client.containers.options)
+    client.containers.creates = FakeSetupContainer([])
+    runtime = DockerRuntime(
+        "hub-id", network="kinby_private", client=cast(DockerClient, client), limits=smaller
+    )
+    asyncio.run(
+        runtime.run_setup(
+            SetupSpec(
+                instance_id="alice",
+                image="sha256:selected",
+                command=("codex", "login"),
+                volume=LOGIN_VOLUME,
+            ),
+            lambda line: None,
+        )
+    )
+    setup = confinement(client.containers.options)
+
+    assert (inspection["mem_limit"], inspection["pids_limit"]) == ("256m", 32)
+    assert (setup["mem_limit"], setup["pids_limit"]) == ("256m", 32)
+
+
 class FakeInspectionContainer:
     """An inspection container that prints its output and exits, or one Docker cannot start."""
 
@@ -303,6 +425,10 @@ def test_docker_image_backend_asks_the_kinby_in_the_image_what_it_declares():
         "entrypoint": "python",
         "labels": {"kinby.hub": "hub-id", "kinby.inspection": "sha256:selected"},
         "network_mode": "none",
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "mem_limit": "1g",
+        "pids_limit": 128,
     }
     # v=True takes the anonymous /instance volume the image declares.
     assert container.events == ["start", "wait", "remove force=True v=True"]
@@ -829,6 +955,10 @@ def test_a_setup_container_signs_in_on_a_scratch_home_and_copies_it_to_the_volum
             Mount(target="/root/.codex", source=None, type="tmpfs", tmpfs_mode=0o700),
             Mount(target="/kinby/login", source="kinby-alice-codex", type="volume"),
         ],
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "mem_limit": "1g",
+        "pids_limit": 128,
     }
     assert lines == [
         "Open https://auth.example/device and enter AB12-C3D",

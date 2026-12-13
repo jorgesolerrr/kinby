@@ -6,6 +6,7 @@ import asyncio
 import re
 import shlex
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlencode
@@ -37,12 +38,52 @@ _LOGIN_MOUNT = "/kinby/login"
 _BROWSER_START_SECONDS = 60
 
 
+@dataclass(frozen=True)
+class ContainerLimits:
+    """The memory, in Docker's notation such as `2g`, and process count one container gets."""
+
+    memory: str
+    pids: int
+
+    def options(self) -> dict[str, object]:
+        """Options for a container with no capabilities that cannot gain privileges, under Docker's
+        default seccomp profile and these limits. CPU stays uncapped, so builds and test suites can
+        burst on a single-user host."""
+        return {
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "mem_limit": self.memory,
+            "pids_limit": self.pids,
+        }
+
+
+@dataclass(frozen=True)
+class ResourceLimits:
+    """The limits each kind of container the hub creates runs under (ADR 0139)."""
+
+    instance: ContainerLimits = ContainerLimits(memory="2g", pids=256)
+    workbench: ContainerLimits = ContainerLimits(memory="4g", pids=512)
+    browser: ContainerLimits = ContainerLimits(memory="3g", pids=512)
+    #: Setup and inspection containers.
+    setup: ContainerLimits = ContainerLimits(memory="1g", pids=128)
+
+
+BUILT_IN_LIMITS = ResourceLimits()
+
+
 class DockerImageBackend:
     """Build immutable images through the blocking Docker SDK off the event loop."""
 
-    def __init__(self, hub_id: str, client: docker.DockerClient | None = None) -> None:
+    def __init__(
+        self,
+        hub_id: str,
+        client: docker.DockerClient | None = None,
+        *,
+        limits: ResourceLimits = BUILT_IN_LIMITS,
+    ) -> None:
         self._hub_id = hub_id
         self._client = client or docker.from_env()
+        self._limits = limits.setup
 
     async def resolve_base_images(self, dockerfile: Path) -> tuple[str, ...]:
         body = dockerfile.read_text(encoding="utf-8")
@@ -128,6 +169,7 @@ class DockerImageBackend:
             entrypoint="python",
             labels={"kinby.hub": self._hub_id, "kinby.inspection": image_id},
             network_mode="none",
+            **self._limits.options(),
         )
         try:
             await asyncio.to_thread(container.start)
@@ -161,12 +203,14 @@ class DockerRuntime:
         network: str,
         client: docker.DockerClient | None = None,
         redaction: SecretRegistry | None = None,
+        limits: ResourceLimits = BUILT_IN_LIMITS,
     ) -> None:
         self._hub_id = hub_id
         self._network = network
         self._client = client or docker.from_env()
         self._network_lock = asyncio.Lock()
         self._redaction = redaction if redaction is not None else SecretRegistry()
+        self._limits = limits
 
     async def create(self, spec: InstanceSpec) -> None:
         """Mount exactly the storage inventory the hub recorded, and nothing it did not."""
@@ -205,6 +249,7 @@ class DockerRuntime:
                 "start_period": 10_000_000_000,
             },
             detach=True,
+            **(self._limits.workbench if spec.workbench else self._limits.instance).options(),
         )
 
     async def _ensure_network(self) -> None:
@@ -465,6 +510,7 @@ class DockerRuntime:
                     read_only=not volume.writable,
                 ),
             ],
+            **self._limits.setup.options(),
         )
         try:
             await asyncio.to_thread(container.start)
@@ -516,13 +562,20 @@ class DockerBrowserRuntime:
     neither the hub's instances nor the user's network (ADR 0113)."""
 
     def __init__(
-        self, hub_id: str, *, image: str, network: str, client: docker.DockerClient | None = None
+        self,
+        hub_id: str,
+        *,
+        image: str,
+        network: str,
+        client: docker.DockerClient | None = None,
+        limits: ResourceLimits = BUILT_IN_LIMITS,
     ) -> None:
         self._name = f"kinby-browser-{hub_id}"
         self._hub_id = hub_id
         self._image = image
         self._network = network
         self._client = client or docker.from_env()
+        self._limits = limits.browser
 
     async def start(self) -> str:
         """Start the service, replacing one a hub that died left running, once it listens."""
@@ -537,6 +590,7 @@ class DockerBrowserRuntime:
             network=self._network,
             init=True,
             detach=True,
+            **self._limits.options(),
         )
         async with asyncio.timeout(_BROWSER_START_SECONDS):
             while True:
