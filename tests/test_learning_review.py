@@ -157,14 +157,21 @@ def turn_episode(
     )
 
 
-def run_episode(instance: Instance, run_id: UUID, description: str, subject: str) -> NodeId:
+def run_episode(
+    instance: Instance,
+    run_id: UUID,
+    description: str,
+    subject: str,
+    *,
+    body: str | None = None,
+) -> NodeId:
     return GraphStore(instance.path).remember(
         Episode(
             node=new_node_id(_IN_THE_WEEK.date(), description),
             date=_IN_THE_WEEK.date(),
             description=description,
             subjects=(subject,),
-            body=f"## What happened\n{description}.",
+            body=body if body is not None else f"## What happened\n{description}.",
             recaps=RecappedRun(run_id, 1),
             tools=(),
         )
@@ -528,6 +535,7 @@ def test_shared_facts_appear_once_at_top_level_and_attempts_omit_values(tmp_path
         )
     )
     long_summary = ("x" * 2_000) + "FINAL_REASON"
+    long_episode_body = "## What happened\n" + ("y" * 5_000)
     payload_attempt = StepAttempt(
         step="implement",
         attempt=1,
@@ -545,7 +553,7 @@ def test_shared_facts_appear_once_at_top_level_and_attempts_omit_values(tmp_path
             attempt("implement", 2, "Retried."),
             recalled=lesson,
         )
-        run_episode(instance, run_id, "Missed a sibling site", "reviews")
+        run_episode(instance, run_id, "Missed a sibling site", "reviews", body=long_episode_body)
     model = ReviewingModel()
 
     events = review(instance, model)
@@ -557,6 +565,8 @@ def test_shared_facts_appear_once_at_top_level_and_attempts_omit_values(tmp_path
     for run in frame["runs"]:
         assert run["matching_facts"] == [lesson]
         assert run["recalled_facts"] == [lesson]
+        assert len(run["episodes"]) == 1
+        assert len(run["episodes"][0]["body"]) <= 4_000
         first = run["attempts"][0]
         assert "values" not in first
         assert first["summary"].endswith("FINAL_REASON")
@@ -587,15 +597,22 @@ def test_a_busy_week_caps_runs_matches_recalls_and_facts_without_dangling_ids(
                 )
             )
         )
-    # Create more bad runs than WORK_LIMIT, each recalling more than RECALLED_LIMIT facts.
+    # Create more bad runs than WORK_LIMIT, rotating recalled slices so more than FACT_LIMIT
+    # unique facts are referenced across the framed runs.
+    recalled_by_run: dict[str, tuple[NodeId, ...]] = {}
     for index in range(WORK_LIMIT + 5):
         at = _IN_THE_WEEK + timedelta(minutes=index)
         run_id = uuid4()
+        offset = (index * 3) % len(created)
+        recalled_slice = tuple(
+            created[(offset + step) % len(created)] for step in range(RECALLED_LIMIT + 5)
+        )
+        recalled_by_run[str(run_id)] = recalled_slice
         record(
             instance,
             at,
             run_id,
-            MemoryRecalled(nodes=tuple(created[: RECALLED_LIMIT + 5]), step="implement", attempt=1),
+            MemoryRecalled(nodes=recalled_slice, step="implement", attempt=1),
             RunStopped(
                 stop=RunStop(
                     run_id=run_id,
@@ -646,13 +663,78 @@ def test_a_busy_week_caps_runs_matches_recalls_and_facts_without_dangling_ids(
     frame = _framed(events)
 
     assert len(frame["runs"]) == WORK_LIMIT
-    assert len(frame["facts"]) <= FACT_LIMIT
+    assert len(frame["facts"]) == FACT_LIMIT
     fact_ids = {entry["node"] for entry in frame["facts"]}
+    dropped = set(created) - fact_ids
+    assert len(dropped) == len(created) - FACT_LIMIT
+    pruned_referenced = False
     for run in frame["runs"]:
         assert len(run["matching_facts"]) <= MATCH_LIMIT
         assert len(run["recalled_facts"]) <= RECALLED_LIMIT
         assert set(run["matching_facts"]) <= fact_ids
         assert set(run["recalled_facts"]) <= fact_ids
+        if set(recalled_by_run[run["run"]]) & dropped:
+            pruned_referenced = True
+            assert not (set(run["matching_facts"]) & dropped)
+            assert not (set(run["recalled_facts"]) & dropped)
         # Multi-subject facts rank ahead of single-subject ones.
         for multi in created[:5]:
             assert multi in run["matching_facts"]
+    assert pruned_referenced
+    assert any(len(run["recalled_facts"]) < RECALLED_LIMIT for run in frame["runs"])
+
+
+def test_recalled_facts_preserves_matched_facts_recalled_past_the_limit(tmp_path: Path) -> None:
+    instance = instance_at(tmp_path)
+    review_stage(instance)
+    day = date(2026, 9, 1)
+    unrelated = tuple(
+        learned_on(instance, day, f"Unrelated lesson {index}", "other")
+        for index in range(RECALLED_LIMIT + 4)
+    )
+    late_match = learned_on(instance, day, "Deploys need the staging key", "deploys")
+    recalled_nodes = (*unrelated, late_match)
+    assert len(recalled_nodes) == RECALLED_LIMIT + 5
+
+    run_id = uuid4()
+    record(
+        instance,
+        _IN_THE_WEEK,
+        run_id,
+        MemoryRecalled(nodes=recalled_nodes, step="implement", attempt=1),
+        RunStopped(
+            stop=RunStop(
+                run_id=run_id,
+                factory="software",
+                work_item={},
+                status=FactoryRunStatus.DONE,
+                generation=1,
+                attempts=[
+                    attempt("implement", 1, "First."),
+                    attempt("implement", 2, "Second."),
+                ],
+                workbench=None,
+            )
+        ),
+    )
+    run_episode(instance, run_id, "Deploy failed without key", "deploys")
+    thread_id, turn_id = work_turn(
+        instance,
+        "Deploy the site.",
+        MemoryRecalled(nodes=recalled_nodes),
+        failed_tool("permission denied: staging"),
+    )
+    turn_episode(instance, thread_id, turn_id, "Turn deploy failed without key", "deploys")
+    model = ReviewingModel()
+
+    events = review(instance, model)
+    frame = _framed(events)
+
+    assert len(frame["runs"]) == 1
+    assert len(frame["turns"]) == 1
+    expected_recalled = [late_match, *unrelated[: RECALLED_LIMIT - 1]]
+    for item in (frame["runs"][0], frame["turns"][0]):
+        assert item["matching_facts"] == [late_match]
+        assert late_match in item["recalled_facts"]
+        assert len(item["recalled_facts"]) == RECALLED_LIMIT
+        assert item["recalled_facts"] == expected_recalled

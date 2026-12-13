@@ -58,7 +58,7 @@ _EPISODE_BODY_LIMIT = 4_000
 WORK_LIMIT = 40
 #: The most matching facts one bad turn or run cites, by subject overlap then newest.
 MATCH_LIMIT = 10
-#: The most recalled facts one bad turn or run cites, in recall order.
+#: The most recalled facts one bad turn or run cites, matching ones first then in recall order.
 RECALLED_LIMIT = 20
 #: The most unique facts whose bodies appear once in the frame, most referenced then newest.
 FACT_LIMIT = 60
@@ -238,6 +238,19 @@ def _frame_fact(fact: Fact) -> _FramedFact:
     )
 
 
+def _keep_facts[T: (_BadTurn, _BadRun)](
+    items: tuple[T, ...], kept: frozenset[NodeId]
+) -> tuple[T, ...]:
+    return tuple(
+        replace(
+            item,
+            matching_facts=tuple(node for node in item.matching_facts if node in kept),
+            recalled_facts=tuple(node for node in item.recalled_facts if node in kept),
+        )
+        for item in items
+    )
+
+
 def learning_review_step(graph: GraphStore, log: EventLog, *, today: Callable[[], date]) -> Tool:
     """The stage's code step: frame the week before *today*'s turns and factory runs that went
     badly, or report no work."""
@@ -293,10 +306,14 @@ def learning_review_step(graph: GraphStore, log: EventLog, *, today: Callable[[]
             )
             return tuple(ranked[:MATCH_LIMIT])
 
-        def recalled(recalled_nodes: Iterable[NodeId]) -> tuple[NodeId, ...]:
-            return tuple(node for node in dict.fromkeys(recalled_nodes) if node in facts)[
-                :RECALLED_LIMIT
-            ]
+        def recalled(
+            recalled_nodes: Iterable[NodeId], *, matching_facts: Sequence[NodeId]
+        ) -> tuple[NodeId, ...]:
+            live = [node for node in dict.fromkeys(recalled_nodes) if node in facts]
+            matched = frozenset(matching_facts)
+            prioritized = [node for node in live if node in matched]
+            others = [node for node in live if node not in matched]
+            return tuple((prioritized + others)[:RECALLED_LIMIT])
 
         def frame_turn(turn: _TurnLog) -> _BadTurn:
             recaps = tuple(
@@ -304,6 +321,7 @@ def learning_review_step(graph: GraphStore, log: EventLog, *, today: Callable[[]
                 for episode in episodes
                 if episode.recaps == RecappedTurn(turn.thread, turn.turn)
             )
+            matched = matching(recaps, turn.at)
             return _BadTurn(
                 thread=turn.thread,
                 turn=turn.turn,
@@ -312,8 +330,8 @@ def learning_review_step(graph: GraphStore, log: EventLog, *, today: Callable[[]
                 failed_tools=tuple(turn.failed_tools),
                 rating=turn.bad_rating,
                 episodes=tuple(_frame_episode(episode) for episode in recaps),
-                matching_facts=matching(recaps, turn.at),
-                recalled_facts=recalled(turn.recalled),
+                matching_facts=matched,
+                recalled_facts=recalled(turn.recalled, matching_facts=matched),
             )
 
         def frame_run(run_id: UUID, run: _RunLog) -> _BadRun:
@@ -322,6 +340,7 @@ def learning_review_step(graph: GraphStore, log: EventLog, *, today: Callable[[]
                 for episode in episodes
                 if isinstance(episode.recaps, RecappedRun) and episode.recaps.run == run_id
             )
+            matched = matching(recaps, run.started, run.workbench)
             return _BadRun(
                 run=run_id,
                 workbench=run.workbench,
@@ -331,9 +350,10 @@ def learning_review_step(graph: GraphStore, log: EventLog, *, today: Callable[[]
                     rating for turn in run.turns if (rating := turn.bad_rating) is not None
                 ),
                 episodes=tuple(_frame_episode(episode) for episode in recaps),
-                matching_facts=matching(recaps, run.started, run.workbench),
+                matching_facts=matched,
                 recalled_facts=recalled(
-                    [*(node for turn in run.turns for node in turn.recalled), *run.recalled]
+                    [*(node for turn in run.turns for node in turn.recalled), *run.recalled],
+                    matching_facts=matched,
                 ),
             )
 
@@ -349,22 +369,8 @@ def learning_review_step(graph: GraphStore, log: EventLog, *, today: Callable[[]
             reverse=True,
         )[:FACT_LIMIT]
         kept = frozenset(kept_ids)
-        framed_turns = tuple(
-            replace(
-                turn,
-                matching_facts=tuple(node for node in turn.matching_facts if node in kept),
-                recalled_facts=tuple(node for node in turn.recalled_facts if node in kept),
-            )
-            for turn in framed_turns
-        )
-        framed_runs = tuple(
-            replace(
-                run,
-                matching_facts=tuple(node for node in run.matching_facts if node in kept),
-                recalled_facts=tuple(node for node in run.recalled_facts if node in kept),
-            )
-            for run in framed_runs
-        )
+        framed_turns = _keep_facts(framed_turns, kept)
+        framed_runs = _keep_facts(framed_runs, kept)
 
         frame = _ReviewFrame(
             rules=_RULES,
