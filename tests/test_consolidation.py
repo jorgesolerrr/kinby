@@ -1397,3 +1397,17 @@ def test_a_standing_fact_consolidation_wrote_is_in_the_next_turns_standing_secti
     prompt = asyncio.run(kinby.turn_prompt())
 
     assert prompt.index(STANDING_LABEL) < prompt.index("## Invoices as PDF")
+
+
+def test_consolidation_frame_steers_workbench_facts_away_from_factory_infrastructure(
+    tmp_path: Path,
+) -> None:
+    instance = instance_at(tmp_path)
+    consolidation_stage(instance)
+    episode(instance, "PR review timed out on usage limit", workbench="cec-backend")
+
+    events = fire(instance, ConsolidatingModel())
+    rules = " ".join(framed(events)["rules"])
+
+    assert "On a workbench, write facts about the repository" in rules
+    assert "factory infrastructure incidents" in rules

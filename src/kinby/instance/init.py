@@ -49,7 +49,9 @@ DEFAULT_CONSOLIDATION_LENS = (
     "would search for over many small ones. Keep each fact short enough to read in a tight "
     "turn: the area map, the current decision, the gotcha to follow, never the history of how "
     "it got there. When a fact updates an area fact or merges facts that overlap, list the "
-    "facts it replaces in supersedes."
+    "facts it replaces in supersedes. On a workbench, keep facts about the repository, its "
+    "conventions, and its review lessons; skip factory infrastructure incidents such as usage "
+    "limits or transient step failures."
 )
 #: The body of a new instance's reflection routine: what that dreaming stage looks for.
 DEFAULT_REFLECTION_LENS = (
