@@ -41,7 +41,7 @@ KINBY_USER = "1000:1000"
 _ROOT_USER = "0:0"
 _ROOT_HOME = "/root"
 _KINBY_HOME = "/home/kinby"
-#: All a root helper needs to hand storage to uid 1000, whoever owned it.
+#: All a root helper needs to hand storage to the container's user, whoever owned it.
 _CHOWN_CAPABILITIES = ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
 
 
@@ -234,8 +234,7 @@ class DockerRuntime:
             )
             for item in spec.storage
         ]
-        if user == KINBY_USER:
-            await self._hand_to_kinby(spec.image, runtime_id, mounts)
+        await self._hand_storage(spec.image, runtime_id, mounts, user)
         await asyncio.to_thread(
             self._client.containers.create,
             spec.image,
@@ -272,25 +271,28 @@ class DockerRuntime:
         config = (found.attrs or {}).get("Config") or {}
         return KINBY_USER if config.get("User") == "kinby" else _ROOT_USER
 
-    async def _hand_to_kinby(self, image: str, owner: str, mounts: Sequence[Mount]) -> None:
-        """Make each writable mount uid 1000's before a container that runs as it starts.
+    async def _hand_storage(
+        self, image: str, owner: str, mounts: Sequence[Mount], user: str
+    ) -> None:
+        """Make each writable mount *user*'s before a container that runs as it starts.
 
-        Storage from when containers ran as root, and a new volume Docker made, are root's. A
-        probe reads who owns each mount, and only then does a root helper with no network and
-        only the capabilities chown needs hand the rest over, once. Both are labeled as setup
-        containers, so `remove_setup_containers` takes one a hub that died left behind.
+        Storage from when containers ran as root, a new volume Docker made, or uid 1000 storage
+        when returning to a legacy root image (which also runs without capabilities) may belong to
+        another user. A probe reads who owns each mount, and only then does a root helper with no
+        network and only the capabilities chown needs hand the rest over, once. Both are labeled
+        as setup containers, so `remove_setup_containers` takes one a hub that died left behind.
         """
         writable = [mount for mount in mounts if not mount["ReadOnly"]]
         if not writable:
             return
         targets = [str(mount["Target"]) for mount in writable]
         _, printed = await self._run_helper(
-            image, owner, writable, ["stat", "-c", "%u:%g %n", *targets], user=KINBY_USER
+            image, owner, writable, ["stat", "-c", "%u:%g %n", *targets], user=user
         )
         owned = {
             path
             for owner_ids, _, path in (line.partition(" ") for line in printed.splitlines())
-            if owner_ids == KINBY_USER
+            if owner_ids == user
         }
         unowned = [target for target in targets if target not in owned]
         if not unowned:
@@ -299,12 +301,12 @@ class DockerRuntime:
             image,
             owner,
             writable,
-            ["chown", "-R", KINBY_USER, *unowned],
+            ["chown", "-R", user, *unowned],
             user=_ROOT_USER,
             cap_add=_CHOWN_CAPABILITIES,
         )
         if status != 0:
-            raise RuntimeError(f"Handing {', '.join(unowned)} to uid 1000 failed.\n{printed}")
+            raise RuntimeError(f"Handing {', '.join(unowned)} to {user} failed.\n{printed}")
 
     async def _run_helper(
         self,
@@ -578,8 +580,7 @@ class DockerRuntime:
             type=volume.kind.value,
             read_only=not volume.writable,
         )
-        if user == KINBY_USER:
-            await self._hand_to_kinby(spec.image, spec.instance_id, [login])
+        await self._hand_storage(spec.image, spec.instance_id, [login], user)
         uid, gid = user.split(":")
         container = await asyncio.to_thread(
             self._client.containers.create,

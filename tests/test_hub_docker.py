@@ -111,7 +111,7 @@ class FakeContainers:
         program, *arguments = entrypoint
         if program == "chown":
             for path in arguments[2:]:
-                self.owners[path] = "1000:1000"
+                self.owners[path] = arguments[1]
             return FakeInspectionContainer()
         paths = arguments[2:]
         printed = "".join(f"{self.owners.get(path, '1000:1000')} {path}\n" for path in paths)
@@ -515,26 +515,74 @@ def test_storage_root_owned_is_handed_to_uid_1000_once_before_its_container_is_c
 
 
 def test_an_image_from_before_kinby_keeps_running_as_root_until_its_instance_is_updated():
-    """Its entrypoint and logins expect root's home, so its storage stays as it is."""
+    """Its entrypoint and logins expect root's home; root-owned storage stays untouched."""
     client = FakeDockerClient()
     client.images.root.add("sha256:selected")
-    client.containers.owners = {"/instance": "0:0"}
+    client.containers.owners = {
+        "/instance": "0:0",
+        "/instance/workspace": "0:0",
+        "/root/.codex": "0:0",
+    }
     runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
 
     asyncio.run(
         runtime.create(InstanceSpec(instance_id="alice", image="sha256:selected", storage=STORAGE))
     )
 
-    assert client.containers.helpers == []
+    [(probe, _)] = client.containers.helpers
+    assert probe["entrypoint"] == [
+        "stat",
+        "-c",
+        "%u:%g %n",
+        "/instance",
+        "/instance/workspace",
+        "/root/.codex",
+    ]
+    assert probe["user"] == "0:0"
     assert client.containers.options["user"] == "0:0"
     mounts = client.containers.options["mounts"]
     assert isinstance(mounts, list)
     assert mounts[2]["Target"] == "/root/.codex"
 
 
+def test_returning_to_a_legacy_root_image_hands_migrated_storage_back_to_root():
+    """A legacy root container drops all capabilities, so uid-1000 storage must be handed back."""
+    client = FakeDockerClient()
+    client.images.root.add("sha256:selected")
+    client.containers.owners = {
+        "/instance": "1000:1000",
+        "/instance/workspace": "1000:1000",
+        "/root/.codex": "1000:1000",
+    }
+    runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
+    spec = InstanceSpec(instance_id="alice", image="sha256:selected", storage=STORAGE)
+
+    asyncio.run(runtime.create(spec))
+    (probe, _), (chown, _) = client.containers.helpers
+
+    assert probe["user"] == "0:0"
+    assert chown["entrypoint"] == [
+        "chown",
+        "-R",
+        "0:0",
+        "/instance",
+        "/instance/workspace",
+        "/root/.codex",
+    ]
+    assert chown["user"] == "0:0"
+    assert chown["cap_add"] == ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+
+    client.containers.helpers.clear()
+    asyncio.run(runtime.create(spec))
+
+    [(probe_again, _)] = client.containers.helpers
+    assert probe_again["entrypoint"] == probe["entrypoint"]
+
+
 def test_a_sign_in_on_an_image_from_before_kinby_keeps_root_s_home():
     client = FakeDockerClient()
     client.images.root.add("sha256:selected")
+    client.containers.owners = {"/kinby/login": "0:0"}
     client.containers.creates = FakeSetupContainer([])
     runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
 
@@ -550,9 +598,36 @@ def test_a_sign_in_on_an_image_from_before_kinby_keeps_root_s_home():
         )
     )
 
-    assert client.containers.helpers == []
+    [(probe, _)] = client.containers.helpers
+    assert probe["entrypoint"] == ["stat", "-c", "%u:%g %n", "/kinby/login"]
+    assert probe["user"] == "0:0"
     assert client.containers.options["user"] == "0:0"
     assert client.containers.options["tmpfs"] == {"/root/.codex": "uid=0,gid=0,mode=0700"}
+
+
+def test_a_sign_in_on_a_legacy_root_image_hands_a_migrated_login_volume_back_to_root():
+    client = FakeDockerClient()
+    client.images.root.add("sha256:selected")
+    client.containers.owners = {"/kinby/login": "1000:1000"}
+    client.containers.creates = FakeSetupContainer([])
+    runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
+
+    asyncio.run(
+        runtime.run_setup(
+            SetupSpec(
+                instance_id="alice",
+                image="sha256:selected",
+                command=("codex", "login"),
+                volume=LOGIN_VOLUME,
+            ),
+            lambda line: None,
+        )
+    )
+
+    [(_, _), (chown, _)] = client.containers.helpers
+    assert chown["entrypoint"] == ["chown", "-R", "0:0", "/kinby/login"]
+    assert chown["user"] == "0:0"
+    assert chown["cap_add"] == ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
 
 
 def test_a_chown_that_fails_creates_no_container():
