@@ -162,6 +162,7 @@ def test_memory_open_records_its_recall_for_the_coding_sessions_step(
     monkeypatch.setenv("KINBY_STEP", "implement")
     monkeypatch.setenv("KINBY_ATTEMPT", "2")
 
+    _printed(capsys, "search", "deployment")
     _printed(capsys, "open", _FACT.node)
 
     with closing(open_database(instance.manifest.state_dir)) as db:

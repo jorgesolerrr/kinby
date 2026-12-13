@@ -459,7 +459,7 @@ def test_open_for_a_workbench_refuses_a_node_marked_with_another(tmp_path: Path)
     asyncio.run(scenario())
 
 
-def test_a_runs_search_and_open_record_their_recalls_on_its_thread(tmp_path: Path) -> None:
+def test_a_runs_open_records_its_recall_on_its_thread_and_search_does_not(tmp_path: Path) -> None:
     async def scenario() -> None:
         dispatcher = _dispatcher(tmp_path)
         marked = _marked(tmp_path)
@@ -476,7 +476,6 @@ def test_a_runs_search_and_open_record_their_recalls_on_its_thread(tmp_path: Pat
             if isinstance(event.payload, MemoryRecalled)
         ]
         assert recalls == [
-            (_RUN_ID, {marked["landing"], marked[None]}, "implement", 2),
             (_RUN_ID, {marked["landing"]}, "implement", 2),
         ]
 

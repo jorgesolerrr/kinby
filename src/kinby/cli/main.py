@@ -1443,7 +1443,6 @@ def main(
                         query = " ".join(args.query)
                         hits = memory.recall(query, after=args.after, before=args.before)
                         print(hits_json(hits))
-                        keep_recall(instance.manifest.state_dir, tuple(hit.node for hit in hits))
                     case "open":
                         node = NodeId(args.node)
                         print(open_memory(memory, node))

@@ -154,7 +154,6 @@ def test_a_workbench_reads_its_owners_memory_marked_with_it_and_unmarked_and_rec
                 for event in every_event(EventLog(hub.instance.manifest.state_dir))
                 if isinstance(event.payload, MemoryRecalled)
             ] == [
-                (run.run_id, {lessons["cec-backend"], lessons[None]}, "draft"),
                 (run.run_id, {lessons[None]}, "draft"),
             ]
 
