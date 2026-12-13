@@ -50,6 +50,8 @@ def _allow_temp_mount_cleanup(
         "run",
         "--rm",
         *mounts,
+        "--user",
+        "0:0",
         "--entrypoint",
         "chmod",
         image,
@@ -97,6 +99,27 @@ def test_image_runs_a_mounted_instance_with_the_container_contract() -> None:
         assert without_manifest.returncode == 0
         assert without_manifest.stdout.startswith("kinby ")
         assert without_manifest.stderr == ""
+    finally:
+        _docker("image", "rm", "--force", image, check=False)
+
+
+@pytest.mark.skipif(not _docker_is_available(), reason="Docker daemon is not available")
+def test_image_boots_as_uid_1000_with_its_own_home() -> None:
+    image = f"kinby-container-test-{uuid.uuid4().hex}"
+
+    try:
+        _docker("build", "--quiet", "--tag", image, ".")
+        config = json.loads(_docker("image", "inspect", image).stdout)[0]["Config"]
+        identity = _docker(
+            "run", "--rm", "--entrypoint", "sh", image, "-c", 'echo "$(id -u):$(id -g) $HOME"'
+        )
+        # The entrypoint writes git config in the home before it runs kinby.
+        booted = _docker("run", "--rm", "--user", "1000:1000", image, "--version", check=False)
+
+        assert config["User"] == "kinby"
+        assert identity.stdout == "1000:1000 /home/kinby\n"
+        assert booted.returncode == 0, booted.stderr
+        assert booted.stdout.startswith("kinby ")
     finally:
         _docker("image", "rm", "--force", image, check=False)
 
@@ -193,6 +216,8 @@ def test_entrypoint_clones_the_workspace_source_only_into_an_empty_workspace(
     subprocess.run([*git, "commit", "--quiet", "--message", "seed"], cwd=seed, check=True)
     instance = tmp_path / "instance"
     instance.mkdir()
+    # The container runs as uid 1000, whoever the host user is.
+    instance.chmod(0o777)
     (instance / "kinby.toml").write_text(
         'id = "cloned"\n[models]\nmain = "openai:gpt-5"\n[workspace]\nsource = "/seed"\n',
         encoding="utf-8",
@@ -277,6 +302,41 @@ def test_entrypoint_shares_claude_skills_with_codex_without_dirtying_the_workspa
     assert (workspace / ".agents" / "skills" / "tdd" / "SKILL.md").is_file()
     assert status.stdout == ""
     assert exclude.splitlines().count("/.agents/skills") == 1
+
+
+def test_entrypoint_writes_codex_config_in_the_user_s_home(tmp_path: Path) -> None:
+    instance = tmp_path / "instance"
+    skill = instance / "workspace" / ".claude" / "skills" / "tdd" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("# tdd\n", encoding="utf-8")
+    (instance / "kinby.toml").write_text(
+        'id = "coder"\n[models]\nmain = "openai:gpt-5"\n', encoding="utf-8"
+    )
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    for program in ("codex", "kinby"):
+        (programs / program).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (programs / program).chmod(0o755)
+    home = tmp_path / "home"
+    env: dict[str, str] = {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            [str(programs), str(Path(sys.executable).parent), os.environ["PATH"]]
+        ),
+        "HOME": str(home),
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+        "KINBY_INSTANCE": str(instance),
+    }
+    env.pop("CODEX_HOME", None)
+
+    subprocess.run(
+        ["sh", str(PROJECT_ROOT / "docker" / "entrypoint.sh")],
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+
+    assert (home / ".codex" / "config.toml").is_file()
 
 
 def test_entrypoint_restores_the_instance_code_venv_from_its_lockfile(tmp_path: Path) -> None:

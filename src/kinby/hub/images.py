@@ -17,6 +17,7 @@ from kinby.hub.registry import HubRegistry
 
 _ROOT_FILES = frozenset({"Dockerfile", "pyproject.toml", "uv.lock", "README.md", "LICENSE"})
 _STAGE = re.compile(r"^FROM\s", re.MULTILINE | re.IGNORECASE)
+_USER = re.compile(r"^USER\s+(\S+)", re.MULTILINE | re.IGNORECASE)
 
 
 class GitFailed(RuntimeError):
@@ -129,8 +130,13 @@ class ImagePreparer:
 
     @staticmethod
     def _append_recipe(dockerfile: Path, recipe: str) -> None:
+        """The recipe installs as root, then the image runs as the user the base stage ended
+        with: kinby, or none on a revision from before the base image defined it."""
         body = dockerfile.read_text(encoding="utf-8").rstrip() + "\n"
-        dockerfile.write_text(body + _recipe(recipe).rstrip() + "\n", encoding="utf-8")
+        users = _USER.findall(body)
+        restored = f"USER {users[-1]}\n" if users else ""
+        steps = f"USER root\n{_recipe(recipe).rstrip()}\n{restored}"
+        dockerfile.write_text(body + steps, encoding="utf-8")
 
     def _resolve(self, revision: str) -> str:
         # With --quiet, git exits 1 without a word only when the revision names no commit.

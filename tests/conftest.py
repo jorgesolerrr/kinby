@@ -1,3 +1,4 @@
+import logging
 import socket
 import subprocess
 import sys
@@ -38,6 +39,19 @@ def oauth_server() -> Iterator[OAuthMcpServer]:
     """A remote MCP server that requires an OAuth sign-in."""
     with oauth_mcp_server() as server:
         yield server
+
+
+@pytest.fixture(autouse=True)
+def _root_log_level_restored() -> Iterator[None]:
+    """Hand the next test the root log level this one found.
+
+    `main()` sets it for the whole process, DEBUG under `--verbose`, and a later test's own
+    `asyncio.run` would then log its selector into the output or the records it reads.
+    """
+    root = logging.getLogger()
+    level = root.level
+    yield
+    root.setLevel(level)
 
 
 @pytest.fixture(autouse=True)

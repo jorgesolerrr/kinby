@@ -20,10 +20,10 @@ fi
 # An `ant auth login` profile mounted read-only becomes the SDK's profile, with the
 # owner-only mode the SDK enforces on credentials. An existing copy keeps its refreshed token.
 # A box without a host profile mounts an empty directory and authenticates with an API key.
-if [ -d /anthropic-profile ] && [ -n "$(ls -A /anthropic-profile 2>/dev/null)" ]     && [ ! -d /root/.config/anthropic ]; then
-    mkdir -p /root/.config
-    cp -r /anthropic-profile /root/.config/anthropic
-    chmod -R go-rwx /root/.config/anthropic
+if [ -d /anthropic-profile ] && [ -n "$(ls -A /anthropic-profile 2>/dev/null)" ]     && [ ! -d "$HOME/.config/anthropic" ]; then
+    mkdir -p "$HOME/.config"
+    cp -r /anthropic-profile "$HOME/.config/anthropic"
+    chmod -R go-rwx "$HOME/.config/anthropic"
 fi
 
 # Clone the workspace source on first boot; leave a non-empty workspace untouched (ADR 0003).
@@ -56,7 +56,7 @@ fi
 
 # When a package's image ships Codex, share the workspace's Claude skills with it. Codex
 # config addresses one skill directory at a time, while repository discovery uses .agents/skills.
-codex_home="${CODEX_HOME:-/root/.codex}"
+codex_home="${CODEX_HOME:-$HOME/.codex}"
 if [ -n "${workspace_path:-}" ] && command -v codex >/dev/null 2>&1; then
     python - "$workspace_path" "$codex_home" <<'PY'
 import json
