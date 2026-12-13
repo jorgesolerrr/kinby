@@ -17,6 +17,7 @@ from kinby.hub.registry import HubRegistry
 
 _ROOT_FILES = frozenset({"Dockerfile", "pyproject.toml", "uv.lock", "README.md", "LICENSE"})
 _STAGE = re.compile(r"^FROM\s", re.MULTILINE | re.IGNORECASE)
+_USER = re.compile(r"^USER\s+(\S+)", re.MULTILINE | re.IGNORECASE)
 
 
 class GitFailed(RuntimeError):
@@ -78,9 +79,7 @@ class ImagePreparer:
             await asyncio.to_thread(self._export, resolved, context)
             self._keep_instance_stage(context / "Dockerfile")
             if selection.recipe is not None:
-                self._append(context / "Dockerfile", _recipe(selection.recipe))
-            # A recipe installs as root, and the image runs as the base image's kinby user.
-            self._append(context / "Dockerfile", "USER kinby")
+                self._append_recipe(context / "Dockerfile", selection.recipe)
             dependency_id = self._dependency_id(context, selection)
             base_images = await self._backend.resolve_base_images(context / "Dockerfile")
             input_key = self._input_key(resolved, dependency_id, base_images)
@@ -130,9 +129,14 @@ class ImagePreparer:
             dockerfile.write_text(body[: stages[1]], encoding="utf-8")
 
     @staticmethod
-    def _append(dockerfile: Path, steps: str) -> None:
+    def _append_recipe(dockerfile: Path, recipe: str) -> None:
+        """The recipe installs as root, then the image runs as the user the base stage ended
+        with: kinby, or none on a revision from before the base image defined it."""
         body = dockerfile.read_text(encoding="utf-8").rstrip() + "\n"
-        dockerfile.write_text(body + steps.rstrip() + "\n", encoding="utf-8")
+        users = _USER.findall(body)
+        restored = f"USER {users[-1]}\n" if users else ""
+        steps = f"USER root\n{_recipe(recipe).rstrip()}\n{restored}"
+        dockerfile.write_text(body + steps, encoding="utf-8")
 
     def _resolve(self, revision: str) -> str:
         # With --quiet, git exits 1 without a word only when the revision names no commit.

@@ -206,11 +206,41 @@ def test_a_recipe_is_built_into_the_image(tmp_path):
         assert base.artifact.image_id != first.artifact.image_id
         assert len(backend.builds) == 2
         recipe = (RECIPES_DIRECTORY / "coder.Dockerfile").read_text(encoding="utf-8")
-        # The recipe builds as root, and its image runs as kinby.
-        assert backend.dockerfiles[0].endswith(recipe.rstrip() + "\nUSER kinby\n")
+        assert backend.dockerfiles[0].endswith(recipe)
         assert recipe.rstrip() not in backend.dockerfiles[1]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("stage", "expected"),
+    [
+        # The base image ends as kinby: the recipe installs as root, and the image runs as kinby.
+        (
+            "FROM python:3.14\nUSER kinby\n",
+            "FROM python:3.14\nUSER kinby\nUSER root\n{recipe}\nUSER kinby\n",
+        ),
+        # A revision from before kinby had no user: the image stays root's, as it was.
+        ("FROM python:3.14\n", "FROM python:3.14\nUSER root\n{recipe}\n"),
+    ],
+)
+def test_a_recipe_installs_as_root_and_its_image_runs_as_the_base_stage_s_user(
+    tmp_path, stage, expected
+):
+    async def scenario() -> str:
+        source = tmp_path / "source"
+        source.mkdir()
+        _source_repo(source)
+        (source / "Dockerfile").write_text(stage, encoding="utf-8")
+        _git(source, "commit", "--all", "--message", "user")
+        backend = FakeImageBackend()
+        preparer = ImagePreparer(source, HubRegistry(tmp_path / "hub"), backend)
+        await preparer.build(ImageSelection("HEAD", recipe="coder"))
+        [dockerfile] = backend.dockerfiles
+        return dockerfile
+
+    recipe = (RECIPES_DIRECTORY / "coder.Dockerfile").read_text(encoding="utf-8").rstrip()
+    assert asyncio.run(scenario()) == expected.format(recipe=recipe)
 
 
 def test_the_coder_recipe_installs_agy_for_both_architectures_without_self_updates():
@@ -257,7 +287,7 @@ def test_an_instance_image_builds_the_first_stage_and_leaves_the_web_build_out(t
         await preparer.build(ImageSelection("HEAD"))
 
         [dockerfile] = backend.dockerfiles
-        assert dockerfile == "FROM python:3.14 AS instance\nCOPY src /app/src\nUSER kinby\n"
+        assert dockerfile.rstrip() == "FROM python:3.14 AS instance\nCOPY src /app/src"
 
     asyncio.run(scenario())
 
