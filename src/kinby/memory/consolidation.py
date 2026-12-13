@@ -53,6 +53,10 @@ _RULES = (
     "and the gotchas to avoid. Leave out the run-by-run history; the episodes keep it.",
     "Each subject holds the episodes, facts and forgotten facts of one workbench, or of none. "
     "Earlier episodes show their description and subjects only.",
+    "On a workbench, write facts about the repository: its code, conventions, tests, and review "
+    "lessons. Leave out factory infrastructure incidents (usage limits, transient timeouts, "
+    "prepare or publish failures, step ordering); those belong to hub operations, not a "
+    "workbench's memory.",
     "Write nothing the episodes do not support. A batch that teaches nothing needs no fact.",
     "The user forgot the forgotten facts: do not write them back. A fact citing a forgotten "
     "fact's sources or quoting its quote is refused unless it also cites an episode recorded "
