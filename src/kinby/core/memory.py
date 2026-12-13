@@ -53,7 +53,7 @@ class InstanceMemory:
     """The instance's knowledge graph as clients read and write it.
 
     A write goes straight to the graph: it passes no gate and appends nothing to a thread. A
-    factory run's step that searches or opens it records its recall on the run's thread.
+    factory run's step that opens a node records its recall on the run's thread.
     """
 
     def __init__(
@@ -90,7 +90,6 @@ class InstanceMemory:
             before=command.before,
             workbench=command.workbench,
         )
-        await self._recalled(command, tuple(hit.node for hit in hits))
         return MemorySearchResult(
             hits=[
                 MemorySearchHit(node=hit.node, date=hit.date, description=hit.description)
@@ -149,10 +148,8 @@ class InstanceMemory:
             return standing_facts(self._graph).left_out
         return frozenset()
 
-    async def _recalled(
-        self, command: MemorySearchCommand | MemoryOpenCommand, nodes: tuple[NodeId, ...]
-    ) -> None:
-        """Record the recall of *nodes* on the thread of the run whose step searched or opened."""
+    async def _recalled(self, command: MemoryOpenCommand, nodes: tuple[NodeId, ...]) -> None:
+        """Record the recall of *nodes* on the thread of the run whose step opened them."""
         if command.run_id is None or not nodes:
             return
         await self._event_log.append(

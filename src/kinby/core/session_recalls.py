@@ -1,6 +1,6 @@
 """The recalls of a factory run's coding session.
 
-Only the runtime appends to the event log, so ``kinby memory search`` in the session keeps its
+Only the runtime appends to the event log, so ``kinby memory open`` in the session keeps its
 recall in the database apart from the events.
 """
 

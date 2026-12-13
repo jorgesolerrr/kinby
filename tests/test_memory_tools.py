@@ -210,7 +210,7 @@ def test_model_walks_search_then_open_without_approval(
     asyncio.run(scenario())
 
 
-def test_a_memory_search_or_open_that_returns_nodes_records_their_recall(tmp_path: Path) -> None:
+def test_only_memory_open_records_recall_not_search(tmp_path: Path) -> None:
     def call(name: str, args: dict[str, str]) -> AIMessageChunk:
         return AIMessageChunk(
             content="",
@@ -258,14 +258,14 @@ def test_a_memory_search_or_open_that_returns_nodes_records_their_recall(tmp_pat
 
     assert [payload for payload in payloads if isinstance(payload, MemoryRecalled)] == [
         MemoryRecalled(nodes=(NodeId(_NODE),)),
-        MemoryRecalled(nodes=(NodeId(_NODE),)),
     ]
 
 
-def test_a_routine_whose_code_step_searches_memory_records_its_recall(tmp_path: Path) -> None:
+def test_a_routine_whose_code_step_opens_memory_records_its_recall(tmp_path: Path) -> None:
     instance = _instance_with_episode(tmp_path)
     routine_file(
-        instance, 'description: Deploys\nrun: memory_search\narguments: {"query": "deployment"}'
+        instance,
+        f'description: Deploys\nrun: memory_open\narguments: {{"node": "{_NODE}"}}',
     )
 
     events = asyncio.run(fire(instance, RoutineModel()))

@@ -502,7 +502,7 @@ def test_a_kinby_turn_on_a_workbench_searches_and_opens_its_line_owners_memory(
         for event in every_event(EventLog(tmp_path / "home" / ".state"))
         if isinstance(event.payload, MemoryRecalled)
     ]
-    assert recalls == [(run.run_id, "draft", 2), (run.run_id, "draft", 2)]
+    assert recalls == [(run.run_id, "draft", 2)]
 
 
 @pytest.mark.usefixtures("chores")

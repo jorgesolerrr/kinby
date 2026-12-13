@@ -31,17 +31,13 @@ def memory_tools(
     """Build the core tools for one memory facade."""
 
     @tool(write=False)
-    async def memory_search(
+    def memory_search(
         query: str,
         after: date | None = None,
         before: date | None = None,
-        *,
-        context: ToolContext,
     ) -> str:
         """Search facts for any query word, best match first; after or before adds the episodes."""
         hits = memory.recall(query, after=after, before=before)
-        if hits:
-            await context.report_recall(tuple(hit.node for hit in hits))
         return hits_json(hits)
 
     @tool(write=False)
