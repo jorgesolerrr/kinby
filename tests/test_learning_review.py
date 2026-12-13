@@ -1,8 +1,9 @@
 import asyncio
+import json
 from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessageChunk, BaseMessage
@@ -42,6 +43,7 @@ from kinby.instance import Instance, init_instance, load_instance
 from kinby.instance.init import DEFAULT_LEARNING_REVIEW_LENS
 from kinby.memory import GraphStore
 from kinby.memory.facade import Episode, Fact, RecappedRun, RecappedTurn, new_node_id
+from kinby.memory.learning_review import FACT_LIMIT, MATCH_LIMIT, RECALLED_LIMIT, WORK_LIMIT
 from kinby.plugins.routines import load_routine
 from tests.test_consolidation import fact
 from tests.test_routines import RoutineModel, fire, instance_at, no_recap, routine_file
@@ -499,3 +501,158 @@ def review() -> str:
     asyncio.run(fire(instance, model))
 
     assert "Two pull requests wait on review" in str(model.messages[0][-1].content)
+
+
+def _framed(events: list[Event]) -> Any:
+    return json.loads(
+        next(
+            event.payload.output
+            for event in events
+            if isinstance(event.payload, ToolResult) and event.payload.name == "learning_review"
+        )
+    )
+
+
+def test_shared_facts_appear_once_at_top_level_and_attempts_omit_values(tmp_path: Path) -> None:
+    instance = instance_at(tmp_path)
+    review_stage(instance)
+    body = "Check every sibling call site before publishing."
+    lesson = GraphStore(instance.path).remember(
+        Fact(
+            node=new_node_id(date(2026, 9, 1), "Sibling lesson"),
+            date=date(2026, 9, 1),
+            description="Sibling lesson",
+            subjects=("reviews",),
+            body=body,
+            thread=None,
+        )
+    )
+    long_summary = ("x" * 2_000) + "FINAL_REASON"
+    payload_attempt = StepAttempt(
+        step="implement",
+        attempt=1,
+        ending=StepEnding.CLEAN,
+        outcome=None,
+        values={"huge": "SECRET_PAYLOAD_SHOULD_NOT_BE_FRAMED"},
+        summary=long_summary,
+        started_at=_IN_THE_WEEK,
+        ended_at=_IN_THE_WEEK,
+    )
+    for _ in range(3):
+        run_id = factory_run(
+            instance,
+            payload_attempt,
+            attempt("implement", 2, "Retried."),
+            recalled=lesson,
+        )
+        run_episode(instance, run_id, "Missed a sibling site", "reviews")
+    model = ReviewingModel()
+
+    events = review(instance, model)
+    frame = _framed(events)
+
+    assert len(frame["runs"]) == 3
+    assert [entry["node"] for entry in frame["facts"]] == [lesson]
+    assert model.wake.count(body) == 1
+    for run in frame["runs"]:
+        assert run["matching_facts"] == [lesson]
+        assert run["recalled_facts"] == [lesson]
+        first = run["attempts"][0]
+        assert "values" not in first
+        assert first["summary"].endswith("FINAL_REASON")
+        assert len(first["summary"]) <= 1_000
+    assert "SECRET_PAYLOAD_SHOULD_NOT_BE_FRAMED" not in model.wake
+
+
+def test_a_busy_week_caps_runs_matches_recalls_and_facts_without_dangling_ids(
+    tmp_path: Path,
+) -> None:
+    instance = instance_at(tmp_path)
+    review_stage(instance)
+    graph = GraphStore(instance.path)
+    # Create more facts than FACT_LIMIT across shared subjects.
+    created: list[NodeId] = []
+    for index in range(FACT_LIMIT + 10):
+        day = date(2026, 8, 1) + timedelta(days=index % 25)
+        subjects = ("alpha", "beta") if index < 5 else ("alpha",)
+        created.append(
+            graph.remember(
+                Fact(
+                    node=new_node_id(day, f"Lesson {index}"),
+                    date=day,
+                    description=f"Lesson {index}",
+                    subjects=subjects,
+                    body=f"Body for lesson {index}.",
+                    thread=None,
+                )
+            )
+        )
+    # Create more bad runs than WORK_LIMIT, each recalling more than RECALLED_LIMIT facts.
+    for index in range(WORK_LIMIT + 5):
+        at = _IN_THE_WEEK + timedelta(minutes=index)
+        run_id = uuid4()
+        record(
+            instance,
+            at,
+            run_id,
+            MemoryRecalled(nodes=tuple(created[: RECALLED_LIMIT + 5]), step="implement", attempt=1),
+            RunStopped(
+                stop=RunStop(
+                    run_id=run_id,
+                    factory="software",
+                    work_item={},
+                    status=FactoryRunStatus.DONE,
+                    generation=1,
+                    attempts=[
+                        StepAttempt(
+                            step="implement",
+                            attempt=1,
+                            ending=StepEnding.CLEAN,
+                            outcome=None,
+                            values={},
+                            summary="First.",
+                            started_at=at,
+                            ended_at=at,
+                        ),
+                        StepAttempt(
+                            step="implement",
+                            attempt=2,
+                            ending=StepEnding.CLEAN,
+                            outcome=None,
+                            values={},
+                            summary="Second.",
+                            started_at=at,
+                            ended_at=at,
+                        ),
+                    ],
+                    workbench=None,
+                )
+            ),
+        )
+        graph.remember(
+            Episode(
+                node=new_node_id(at.date(), f"Run {index} failed"),
+                date=at.date(),
+                description=f"Run {index} failed",
+                subjects=("alpha", "beta"),
+                body="## What happened\nRetried.",
+                recaps=RecappedRun(run_id, 1),
+                tools=(),
+            )
+        )
+    model = ReviewingModel()
+
+    events = review(instance, model)
+    frame = _framed(events)
+
+    assert len(frame["runs"]) == WORK_LIMIT
+    assert len(frame["facts"]) <= FACT_LIMIT
+    fact_ids = {entry["node"] for entry in frame["facts"]}
+    for run in frame["runs"]:
+        assert len(run["matching_facts"]) <= MATCH_LIMIT
+        assert len(run["recalled_facts"]) <= RECALLED_LIMIT
+        assert set(run["matching_facts"]) <= fact_ids
+        assert set(run["recalled_facts"]) <= fact_ids
+        # Multi-subject facts rank ahead of single-subject ones.
+        for multi in created[:5]:
+            assert multi in run["matching_facts"]
