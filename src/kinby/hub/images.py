@@ -78,7 +78,9 @@ class ImagePreparer:
             await asyncio.to_thread(self._export, resolved, context)
             self._keep_instance_stage(context / "Dockerfile")
             if selection.recipe is not None:
-                self._append_recipe(context / "Dockerfile", selection.recipe)
+                self._append(context / "Dockerfile", _recipe(selection.recipe))
+            # A recipe installs as root, and the image runs as the base image's kinby user.
+            self._append(context / "Dockerfile", "USER kinby")
             dependency_id = self._dependency_id(context, selection)
             base_images = await self._backend.resolve_base_images(context / "Dockerfile")
             input_key = self._input_key(resolved, dependency_id, base_images)
@@ -128,9 +130,9 @@ class ImagePreparer:
             dockerfile.write_text(body[: stages[1]], encoding="utf-8")
 
     @staticmethod
-    def _append_recipe(dockerfile: Path, recipe: str) -> None:
+    def _append(dockerfile: Path, steps: str) -> None:
         body = dockerfile.read_text(encoding="utf-8").rstrip() + "\n"
-        dockerfile.write_text(body + _recipe(recipe).rstrip() + "\n", encoding="utf-8")
+        dockerfile.write_text(body + steps.rstrip() + "\n", encoding="utf-8")
 
     def _resolve(self, revision: str) -> str:
         # With --quiet, git exits 1 without a word only when the revision names no commit.

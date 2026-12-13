@@ -22,8 +22,11 @@ from kinby.plugins.defaults.web import REFUSED_HEADER, RefusedUrl, public_addres
 #: Where Playwright's browser server listens for the hub's Playwright client.
 PORT = 3000
 _PROXY_PORT = 3128
-#: The launch options of every browser the hub connects to.
-LAUNCH_OPTIONS = json.dumps({"proxy": {"server": f"http://127.0.0.1:{_PROXY_PORT}"}})
+#: The launch options of every browser the hub connects to. Chromium's own sandbox needs
+#: privileges the service's uid 1000 container without capabilities does not have.
+LAUNCH_OPTIONS = json.dumps(
+    {"proxy": {"server": f"http://127.0.0.1:{_PROXY_PORT}"}, "args": ["--no-sandbox"]}
+)
 _HOP_HEADERS = (b"connection:", b"proxy-connection:", b"keep-alive:", b"proxy-authorization:")
 
 #: The address to connect to for a host and port, or RefusedUrl.

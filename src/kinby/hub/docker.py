@@ -36,6 +36,13 @@ _END = object()
 #: Where a setup container mounts the login's volume, beside the scratch home it signs in on.
 _LOGIN_MOUNT = "/kinby/login"
 _BROWSER_START_SECONDS = 60
+#: The user every container the hub creates runs as, `kinby` in the base image (ADR 0139).
+KINBY_USER = "1000:1000"
+_ROOT_USER = "0:0"
+_ROOT_HOME = "/root"
+_KINBY_HOME = "/home/kinby"
+#: All a root helper needs to hand storage to uid 1000, whoever owned it.
+_CHOWN_CAPABILITIES = ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
 
 
 @dataclass(frozen=True)
@@ -169,6 +176,7 @@ class DockerImageBackend:
             entrypoint="python",
             labels={"kinby.hub": self._hub_id, "kinby.inspection": image_id},
             network_mode="none",
+            user=KINBY_USER,
             **self._limits.options(),
         )
         try:
@@ -216,15 +224,18 @@ class DockerRuntime:
         """Mount exactly the storage inventory the hub recorded, and nothing it did not."""
         runtime_id = spec.instance_id
         await self._ensure_network()
+        user = await self._user(spec.image)
         mounts = [
             Mount(
-                target=item.destination,
+                target=_home(item.destination, user),
                 source=item.source,
                 type=item.kind.value,
                 read_only=not item.writable,
             )
             for item in spec.storage
         ]
+        if user == KINBY_USER:
+            await self._hand_to_kinby(spec.image, runtime_id, mounts)
         await asyncio.to_thread(
             self._client.containers.create,
             spec.image,
@@ -249,8 +260,78 @@ class DockerRuntime:
                 "start_period": 10_000_000_000,
             },
             detach=True,
+            user=user,
             **(self._limits.workbench if spec.workbench else self._limits.instance).options(),
         )
+
+    async def _user(self, image: str) -> str:
+        """Who a container of *image* runs as. An image built before the base image ended as
+        kinby has an entrypoint and logins that expect root's home, so it runs as root until
+        its instance is updated."""
+        found = await asyncio.to_thread(self._client.images.get, image)
+        config = (found.attrs or {}).get("Config") or {}
+        return KINBY_USER if config.get("User") == "kinby" else _ROOT_USER
+
+    async def _hand_to_kinby(self, image: str, owner: str, mounts: Sequence[Mount]) -> None:
+        """Make each writable mount uid 1000's before a container that runs as it starts.
+
+        Storage from when containers ran as root, and a new volume Docker made, are root's. A
+        probe reads who owns each mount, and only then does a root helper with no network and
+        only the capabilities chown needs hand the rest over, once. Both are labeled as setup
+        containers, so `remove_setup_containers` takes one a hub that died left behind.
+        """
+        writable = [mount for mount in mounts if not mount["ReadOnly"]]
+        if not writable:
+            return
+        targets = [str(mount["Target"]) for mount in writable]
+        _, printed = await self._run_helper(
+            image, owner, writable, ["stat", "-c", "%u:%g %n", *targets], user=KINBY_USER
+        )
+        owned = {
+            path
+            for owner_ids, _, path in (line.partition(" ") for line in printed.splitlines())
+            if owner_ids == KINBY_USER
+        }
+        unowned = [target for target in targets if target not in owned]
+        if not unowned:
+            return
+        status, printed = await self._run_helper(
+            image,
+            owner,
+            writable,
+            ["chown", "-R", KINBY_USER, *unowned],
+            user=_ROOT_USER,
+            cap_add=_CHOWN_CAPABILITIES,
+        )
+        if status != 0:
+            raise RuntimeError(f"Handing {', '.join(unowned)} to uid 1000 failed.\n{printed}")
+
+    async def _run_helper(
+        self,
+        image: str,
+        owner: str,
+        mounts: Sequence[Mount],
+        command: Sequence[str],
+        **options: object,
+    ) -> tuple[int, str]:
+        """Run *command* over *mounts* in a container that goes when it exits, with its output."""
+        container = await asyncio.to_thread(
+            self._client.containers.create,
+            image,
+            entrypoint=[*command],
+            labels={"kinby.hub": self._hub_id, "kinby.setup": owner},
+            mounts=[*mounts],
+            network_mode="none",
+            **options,
+            **self._limits.setup.options(),
+        )
+        try:
+            await asyncio.to_thread(container.start)
+            exited = await asyncio.to_thread(container.wait)
+            output = await asyncio.to_thread(container.logs, stdout=True, stderr=True)
+            return int(exited["StatusCode"]), cast(bytes, output).decode(errors="replace")
+        finally:
+            await asyncio.to_thread(container.remove, force=True, v=True)
 
     async def _ensure_network(self) -> None:
         """The instance network exists and has a route out.
@@ -489,27 +570,31 @@ class DockerRuntime:
         volume; removing the container with `v=True` takes that volume and keeps the named one.
         """
         volume = spec.volume
-        home = shlex.quote(volume.destination)
+        user = await self._user(spec.image)
+        home = _home(volume.destination, user)
+        login = Mount(
+            target=_LOGIN_MOUNT,
+            source=volume.source,
+            type=volume.kind.value,
+            read_only=not volume.writable,
+        )
+        if user == KINBY_USER:
+            await self._hand_to_kinby(spec.image, spec.instance_id, [login])
+        uid, gid = user.split(":")
         container = await asyncio.to_thread(
             self._client.containers.create,
             spec.image,
             entrypoint=[
                 "sh",
                 "-c",
-                f'"$@" && cp -a {home}/. {_LOGIN_MOUNT}/',
+                f'"$@" && cp -a {shlex.quote(home)}/. {_LOGIN_MOUNT}/',
                 "sh",
                 *spec.command,
             ],
             labels={"kinby.hub": self._hub_id, "kinby.setup": spec.instance_id},
-            mounts=[
-                Mount(target=volume.destination, source=None, type="tmpfs", tmpfs_mode=0o700),
-                Mount(
-                    target=_LOGIN_MOUNT,
-                    source=volume.source,
-                    type=volume.kind.value,
-                    read_only=not volume.writable,
-                ),
-            ],
+            tmpfs={home: f"uid={uid},gid={gid},mode=0700"},
+            mounts=[login],
+            user=user,
             **self._limits.setup.options(),
         )
         try:
@@ -590,6 +675,7 @@ class DockerBrowserRuntime:
             network=self._network,
             init=True,
             detach=True,
+            user=KINBY_USER,
             **self._limits.options(),
         )
         async with asyncio.timeout(_BROWSER_START_SECONDS):
@@ -616,6 +702,15 @@ class DockerBrowserRuntime:
         except NotFound:
             return
         await asyncio.to_thread(container.remove, force=True)
+
+
+def _home(destination: str, user: str) -> str:
+    """Where a destination under root's home, as logins declared before containers ran as uid
+    1000, is for *user*."""
+    under_root = destination == _ROOT_HOME or destination.startswith(f"{_ROOT_HOME}/")
+    if user == KINBY_USER and under_root:
+        return _KINBY_HOME + destination.removeprefix(_ROOT_HOME)
+    return destination
 
 
 def _mounted(attributes: dict[str, object]) -> tuple[StorageItem, ...]:

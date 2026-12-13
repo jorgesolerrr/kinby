@@ -206,7 +206,8 @@ def test_a_recipe_is_built_into_the_image(tmp_path):
         assert base.artifact.image_id != first.artifact.image_id
         assert len(backend.builds) == 2
         recipe = (RECIPES_DIRECTORY / "coder.Dockerfile").read_text(encoding="utf-8")
-        assert backend.dockerfiles[0].endswith(recipe)
+        # The recipe builds as root, and its image runs as kinby.
+        assert backend.dockerfiles[0].endswith(recipe.rstrip() + "\nUSER kinby\n")
         assert recipe.rstrip() not in backend.dockerfiles[1]
 
     asyncio.run(scenario())
@@ -256,7 +257,7 @@ def test_an_instance_image_builds_the_first_stage_and_leaves_the_web_build_out(t
         await preparer.build(ImageSelection("HEAD"))
 
         [dockerfile] = backend.dockerfiles
-        assert dockerfile.rstrip() == "FROM python:3.14 AS instance\nCOPY src /app/src"
+        assert dockerfile == "FROM python:3.14 AS instance\nCOPY src /app/src\nUSER kinby\n"
 
     asyncio.run(scenario())
 

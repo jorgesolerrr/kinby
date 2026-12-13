@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import subprocess
 import threading
@@ -8,6 +9,7 @@ import uuid
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import cast
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from docker.errors import APIError, DockerException, ImageNotFound, NotFound
@@ -73,6 +75,10 @@ class FakeContainers:
         #: Containers `list` can see. A test that sets `list_error` makes `list` raise it.
         self.present: list[FakeContainer] = []
         self.list_error: DockerException | None = None
+        #: Who owns each mount destination, as `stat` prints it. One not here is uid 1000's.
+        self.owners: dict[str, str] = {}
+        #: Each ownership probe and chown helper, by its options, in the order they ran.
+        self.helpers: list[tuple[dict[str, object], FakeInspectionContainer]] = []
 
     def list(
         self, *, all: bool = False, filters: dict[str, str | Sequence[str]] | None = None
@@ -87,6 +93,11 @@ class FakeContainers:
         return [container for container in found if container.status == "running"]
 
     def create(self, image: object, command: object = None, **options: object) -> object:
+        entrypoint = options.get("entrypoint")
+        if isinstance(entrypoint, list) and entrypoint[0] in {"stat", "chown"}:
+            helper = self._helper([str(argument) for argument in entrypoint])
+            self.helpers.append((options, helper))
+            return helper
         self.arguments = (image, command)
         self.options = options
         self.thread_id = threading.get_ident()
@@ -94,6 +105,17 @@ class FakeContainers:
 
     def run(self, image: object, command: object = None, **options: object) -> object:
         return self.create(image, command, **options)
+
+    def _helper(self, entrypoint: Sequence[str]) -> FakeInspectionContainer:
+        """What `stat -c '%u:%g %n'` prints over the mounts, or a `chown -R` handing them over."""
+        program, *arguments = entrypoint
+        if program == "chown":
+            for path in arguments[2:]:
+                self.owners[path] = "1000:1000"
+            return FakeInspectionContainer()
+        paths = arguments[2:]
+        printed = "".join(f"{self.owners.get(path, '1000:1000')} {path}\n" for path in paths)
+        return FakeInspectionContainer(stdout=printed.encode())
 
     def get(self, name: str) -> FakeContainer:
         found = self.named.get(name, self.container)
@@ -104,16 +126,23 @@ class FakeContainers:
         return found
 
 
+class FakeImage:
+    def __init__(self, user: str) -> None:
+        self.attrs = {"Config": {"User": user}}
+
+
 class FakeDockerImages:
     def __init__(self, present: set[str]) -> None:
         self.present = present
         #: Images a container still uses, which Docker refuses to remove.
         self.used: set[str] = set()
+        #: Images built before the base image switched to kinby, which run as root.
+        self.root: set[str] = set()
 
-    def get(self, name: str) -> object:
+    def get(self, name: str) -> FakeImage:
         if name not in self.present:
             raise ImageNotFound(name)
-        return object()
+        return FakeImage("" if name in self.root else "kinby")
 
     def remove(self, image: str) -> None:
         if image in self.used:
@@ -258,7 +287,15 @@ def test_an_instance_container_runs_an_init_that_reaps_orphaned_processes():
 
 def confinement(options: dict[str, object]) -> dict[str, object]:
     """The capability, privilege, and resource options a container was created with."""
-    confining = ("cap_drop", "security_opt", "mem_limit", "pids_limit", "nano_cpus", "cpu_quota")
+    confining = (
+        "user",
+        "cap_drop",
+        "security_opt",
+        "mem_limit",
+        "pids_limit",
+        "nano_cpus",
+        "cpu_quota",
+    )
     return {key: options[key] for key in confining if key in options}
 
 
@@ -275,12 +312,14 @@ def test_instance_and_workbench_containers_drop_every_capability_under_their_own
 
     # Docker's default seccomp profile stays on, and CPU stays uncapped.
     assert instance == {
+        "user": "1000:1000",
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
         "mem_limit": "2g",
         "pids_limit": 256,
     }
     assert workbench == {
+        "user": "1000:1000",
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
         "mem_limit": "4g",
@@ -336,12 +375,234 @@ def test_the_browser_service_drops_every_capability_under_its_own_limits(monkeyp
     overridden = confinement(client.containers.options)
 
     assert default == {
+        "user": "1000:1000",
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
         "mem_limit": "3g",
         "pids_limit": 512,
     }
     assert (overridden["mem_limit"], overridden["pids_limit"]) == ("1g", 128)
+
+
+def test_the_browser_service_launches_chromium_without_its_sandbox(monkeypatch):
+    class Writer:
+        def close(self) -> None:
+            return None
+
+    async def listening(host: str, port: int) -> tuple[None, Writer]:
+        return None, Writer()
+
+    monkeypatch.setattr(asyncio, "open_connection", listening)
+    browser = DockerBrowserRuntime(
+        "hub-id",
+        image="kinby-hub",
+        network="kinby_browser",
+        client=cast(DockerClient, FakeDockerClient()),
+    )
+
+    address = asyncio.run(browser.start())
+
+    # Chromium's own sandbox needs privileges a uid 1000 container without capabilities lacks.
+    [options] = parse_qs(urlsplit(address).query)["launch-options"]
+    assert json.loads(options)["args"] == ["--no-sandbox"]
+
+
+#: An instance's writable storage, its login volume where an earlier release declared it, and a
+#: profile it only reads.
+STORAGE = (
+    StorageItem(
+        kind=StorageKind.BIND,
+        source="/srv/kinby/instances/alice",
+        destination="/instance",
+        writable=True,
+    ),
+    StorageItem(
+        kind=StorageKind.VOLUME,
+        source="kinby-alice-workspace",
+        destination="/instance/workspace",
+        writable=True,
+    ),
+    StorageItem(
+        kind=StorageKind.VOLUME,
+        source="kinby-alice-codex",
+        destination="/root/.codex",
+        writable=True,
+    ),
+    StorageItem(
+        kind=StorageKind.BIND,
+        source="/home/jorge/.config/Anthropic",
+        destination="/anthropic-profile",
+        writable=False,
+    ),
+)
+WRITABLE_MOUNTS = [
+    Mount(target="/instance", source="/srv/kinby/instances/alice", type="bind"),
+    Mount(target="/instance/workspace", source="kinby-alice-workspace", type="volume"),
+    Mount(target="/home/kinby/.codex", source="kinby-alice-codex", type="volume"),
+]
+
+
+def test_a_login_volume_declared_under_root_s_home_mounts_under_kinby_s_home():
+    client = FakeDockerClient()
+    runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
+
+    asyncio.run(
+        runtime.create(InstanceSpec(instance_id="alice", image="sha256:selected", storage=STORAGE))
+    )
+
+    # The same named volume, so a signed-in login stays signed in.
+    assert client.containers.options["mounts"] == [
+        *WRITABLE_MOUNTS,
+        Mount(
+            target="/anthropic-profile",
+            source="/home/jorge/.config/Anthropic",
+            type="bind",
+            read_only=True,
+        ),
+    ]
+
+
+def test_storage_root_owned_is_handed_to_uid_1000_once_before_its_container_is_created():
+    client = FakeDockerClient()
+    # An instance from when containers ran as root, with a workspace it already handed over.
+    client.containers.owners = {"/instance": "0:0", "/home/kinby/.codex": "0:0"}
+    runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
+    spec = InstanceSpec(instance_id="alice", image="sha256:selected", storage=STORAGE)
+
+    asyncio.run(runtime.create(spec))
+    (probe, probed), (chown, chowned) = client.containers.helpers
+
+    assert probe == {
+        "entrypoint": [
+            "stat",
+            "-c",
+            "%u:%g %n",
+            "/instance",
+            "/instance/workspace",
+            "/home/kinby/.codex",
+        ],
+        "labels": {"kinby.hub": "hub-id", "kinby.setup": "alice"},
+        "mounts": WRITABLE_MOUNTS,
+        "network_mode": "none",
+        "user": "1000:1000",
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "mem_limit": "1g",
+        "pids_limit": 128,
+    }
+    assert chown == {
+        "entrypoint": ["chown", "-R", "1000:1000", "/instance", "/home/kinby/.codex"],
+        "labels": {"kinby.hub": "hub-id", "kinby.setup": "alice"},
+        "mounts": WRITABLE_MOUNTS,
+        "network_mode": "none",
+        "user": "0:0",
+        "cap_drop": ["ALL"],
+        "cap_add": ["CHOWN", "FOWNER", "DAC_OVERRIDE"],
+        "security_opt": ["no-new-privileges:true"],
+        "mem_limit": "1g",
+        "pids_limit": 128,
+    }
+    for helper in (probed, chowned):
+        assert helper.events == ["start", "wait", "remove force=True v=True"]
+    # The instance's own container comes after, as uid 1000.
+    assert client.containers.options["name"] == "alice"
+
+    client.containers.helpers.clear()
+    asyncio.run(runtime.create(spec))
+
+    [(probe_again, _)] = client.containers.helpers
+    assert probe_again["entrypoint"] == probe["entrypoint"]
+
+
+def test_an_image_from_before_kinby_keeps_running_as_root_until_its_instance_is_updated():
+    """Its entrypoint and logins expect root's home, so its storage stays as it is."""
+    client = FakeDockerClient()
+    client.images.root.add("sha256:selected")
+    client.containers.owners = {"/instance": "0:0"}
+    runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
+
+    asyncio.run(
+        runtime.create(InstanceSpec(instance_id="alice", image="sha256:selected", storage=STORAGE))
+    )
+
+    assert client.containers.helpers == []
+    assert client.containers.options["user"] == "0:0"
+    mounts = client.containers.options["mounts"]
+    assert isinstance(mounts, list)
+    assert mounts[2]["Target"] == "/root/.codex"
+
+
+def test_a_sign_in_on_an_image_from_before_kinby_keeps_root_s_home():
+    client = FakeDockerClient()
+    client.images.root.add("sha256:selected")
+    client.containers.creates = FakeSetupContainer([])
+    runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
+
+    asyncio.run(
+        runtime.run_setup(
+            SetupSpec(
+                instance_id="alice",
+                image="sha256:selected",
+                command=("codex", "login"),
+                volume=LOGIN_VOLUME,
+            ),
+            lambda line: None,
+        )
+    )
+
+    assert client.containers.helpers == []
+    assert client.containers.options["user"] == "0:0"
+    assert client.containers.options["tmpfs"] == {"/root/.codex": "uid=0,gid=0,mode=0700"}
+
+
+def test_a_chown_that_fails_creates_no_container():
+    class Refusing(FakeContainers):
+        def _helper(self, entrypoint: Sequence[str]) -> FakeInspectionContainer:
+            if entrypoint[0] == "chown":
+                return FakeInspectionContainer(
+                    stderr=b"chown: Operation not permitted\n", exit_code=1
+                )
+            return super()._helper(entrypoint)
+
+    client = FakeDockerClient()
+    client.containers = Refusing()
+    client.containers.owners = {"/instance": "0:0"}
+    runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
+
+    with pytest.raises(RuntimeError) as failure:
+        asyncio.run(
+            runtime.create(
+                InstanceSpec(instance_id="alice", image="sha256:selected", storage=STORAGE)
+            )
+        )
+
+    assert "chown: Operation not permitted" in str(failure.value)
+    assert client.containers.arguments is None
+
+
+def test_a_root_owned_login_volume_is_handed_to_uid_1000_before_a_sign_in():
+    client = FakeDockerClient()
+    client.containers.owners = {"/kinby/login": "0:0"}
+    client.containers.creates = FakeSetupContainer([])
+    runtime = DockerRuntime("hub-id", network="kinby_private", client=cast(DockerClient, client))
+
+    asyncio.run(
+        runtime.run_setup(
+            SetupSpec(
+                instance_id="alice",
+                image="sha256:selected",
+                command=("codex", "login"),
+                volume=LOGIN_VOLUME,
+            ),
+            lambda line: None,
+        )
+    )
+
+    [(_, _), (chown, _)] = client.containers.helpers
+    assert chown["entrypoint"] == ["chown", "-R", "1000:1000", "/kinby/login"]
+    assert chown["mounts"] == [
+        Mount(target="/kinby/login", source="kinby-alice-codex", type="volume")
+    ]
 
 
 def test_inspection_and_setup_containers_follow_the_setup_limits_a_hub_is_given():
@@ -425,6 +686,7 @@ def test_docker_image_backend_asks_the_kinby_in_the_image_what_it_declares():
         "entrypoint": "python",
         "labels": {"kinby.hub": "hub-id", "kinby.inspection": "sha256:selected"},
         "network_mode": "none",
+        "user": "1000:1000",
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
         "mem_limit": "1g",
@@ -944,17 +1206,17 @@ def test_a_setup_container_signs_in_on_a_scratch_home_and_copies_it_to_the_volum
         "entrypoint": [
             "sh",
             "-c",
-            '"$@" && cp -a /root/.codex/. /kinby/login/',
+            '"$@" && cp -a /home/kinby/.codex/. /kinby/login/',
             "sh",
             "codex",
             "login",
             "--device-auth",
         ],
         "labels": {"kinby.hub": "hub-id", "kinby.setup": "alice"},
-        "mounts": [
-            Mount(target="/root/.codex", source=None, type="tmpfs", tmpfs_mode=0o700),
-            Mount(target="/kinby/login", source="kinby-alice-codex", type="volume"),
-        ],
+        # The login's volume was declared under root's home; uid 1000 signs in under its own.
+        "tmpfs": {"/home/kinby/.codex": "uid=1000,gid=1000,mode=0700"},
+        "mounts": [Mount(target="/kinby/login", source="kinby-alice-codex", type="volume")],
+        "user": "1000:1000",
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
         "mem_limit": "1g",
@@ -1164,6 +1426,7 @@ def _runtime_on(tmp_path: Path, networks: _RecordingNetworks) -> DockerRuntime:
         def __init__(self) -> None:
             self.containers = FakeContainers()
             self.networks = networks
+            self.images = FakeDockerImages({"sha256:selected"})
 
     (tmp_path / "instances" / "abc").mkdir(parents=True)
     return DockerRuntime(

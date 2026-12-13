@@ -28,6 +28,9 @@ services:
     # KINBY_HUB_{INSTANCE,WORKBENCH,BROWSER,SETUP}_{MEMORY,PIDS}, such as
     # KINBY_HUB_WORKBENCH_MEMORY: 8g.
     cap_drop: ["ALL"]
+    # The hub runs as root and writes into instance directories, which uid 1000 owns once their
+    # containers run as it. With the Docker socket, these two grant the hub nothing new.
+    cap_add: ["DAC_OVERRIDE", "FOWNER"]
     security_opt: ["no-new-privileges:true"]
     volumes:
       - type: bind
