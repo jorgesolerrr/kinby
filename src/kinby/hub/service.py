@@ -1780,6 +1780,7 @@ class Hub:
             command=command,
             env=self._container_environment(record),
             port=_INSTANCE_PORT,
+            workbench=record.workbench is not None,
         )
 
     def _container_environment(self, record: ManagedInstance) -> dict[str, str]:

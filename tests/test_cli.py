@@ -15,6 +15,7 @@ from kinby.hub import (
     RecoveredInstance,
     RecoveredState,
 )
+from kinby.hub.docker import ContainerLimits, ResourceLimits
 from kinby.instance import Serve
 
 
@@ -94,6 +95,7 @@ def test_hub_command_carries_its_listen_address_web_app_urls_and_browser_service
         browser_image: str | None,
         browser_network: str,
         browser_cap: int,
+        limits: ResourceLimits,
     ) -> int:
         received.append(
             (listen, web_app, private_url, public_url, browser_image, browser_network, browser_cap)
@@ -138,6 +140,92 @@ def test_hub_command_carries_its_listen_address_web_app_urls_and_browser_service
         ),
         (Serve("0.0.0.0", 8080), None, "http://hub:8080", None, None, "kinby_browser", 3),
     ]
+
+
+def hub_limits(monkeypatch, arguments: list[str]) -> ResourceLimits:
+    """The container limits `kinby hub` would start its hub under."""
+    cli_module = import_module("kinby.cli.main")
+    received: list[ResourceLimits] = []
+
+    async def run_hub(*arguments: object) -> int:
+        limits = arguments[-1]
+        assert isinstance(limits, ResourceLimits)
+        received.append(limits)
+        return 0
+
+    monkeypatch.setattr(cli_module, "_run_hub", run_hub)
+    assert main(["hub", "/hub", *arguments]) == 0
+    return received[0]
+
+
+def test_a_hub_starts_under_the_built_in_container_limits(monkeypatch):
+    assert hub_limits(monkeypatch, []) == ResourceLimits(
+        instance=ContainerLimits(memory="2g", pids=256),
+        workbench=ContainerLimits(memory="4g", pids=512),
+        browser=ContainerLimits(memory="3g", pids=512),
+        setup=ContainerLimits(memory="1g", pids=128),
+    )
+
+
+def test_hub_flags_and_environment_override_each_container_kinds_limits(monkeypatch):
+    monkeypatch.setenv("KINBY_HUB_INSTANCE_MEMORY", "1g")
+    monkeypatch.setenv("KINBY_HUB_WORKBENCH_PIDS", "2048")
+    monkeypatch.setenv("KINBY_HUB_BROWSER_MEMORY", "2g")
+
+    limits = hub_limits(
+        monkeypatch,
+        [
+            "--instance-pids",
+            "128",
+            "--workbench-memory",
+            "8G",
+            "--browser-memory",
+            "1536m",
+            "--setup-memory",
+            "512m",
+            "--setup-pids",
+            "64",
+        ],
+    )
+
+    # A flag wins over its environment variable, which wins over the built-in limit.
+    assert limits == ResourceLimits(
+        instance=ContainerLimits(memory="1g", pids=128),
+        workbench=ContainerLimits(memory="8G", pids=2048),
+        browser=ContainerLimits(memory="1536m", pids=512),
+        setup=ContainerLimits(memory="512m", pids=64),
+    )
+
+
+@pytest.mark.parametrize(
+    ("arguments", "environment"),
+    [
+        (["--instance-memory", "lots"], {}),
+        (["--workbench-memory", "0g"], {}),
+        (["--browser-memory", "2t"], {}),
+        (["--setup-pids", "0"], {}),
+        (["--instance-pids", "-1"], {}),
+        ([], {"KINBY_HUB_WORKBENCH_PIDS": "many"}),
+        ([], {"KINBY_HUB_SETUP_MEMORY": "1.5g"}),
+    ],
+)
+def test_a_hub_refuses_a_container_limit_docker_could_not_apply(
+    monkeypatch, capsys, arguments, environment
+):
+    cli_module = import_module("kinby.cli.main")
+
+    async def run_hub(*arguments: object) -> int:
+        raise AssertionError("the hub started")
+
+    monkeypatch.setattr(cli_module, "_run_hub", run_hub)
+    for variable, value in environment.items():
+        monkeypatch.setenv(variable, value)
+
+    with pytest.raises(SystemExit) as exited:
+        main(["hub", "/hub", *arguments])
+
+    assert exited.value.code == 2
+    assert "limit" in capsys.readouterr().err
 
 
 def test_a_starting_hub_reports_what_lifecycle_recovery_found(capsys):

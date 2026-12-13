@@ -146,6 +146,7 @@ def test_a_created_workbench_is_listed_and_got_with_its_values_and_never_a_secre
         assert container.env["GH_TOKEN"] == "ghp-secret"
         assert container.env["KINBY_CONTROL_TOKEN"]
         assert "MOODLE_URL" not in container.env
+        assert container.workbench is True
 
     asyncio.run(scenario())
 

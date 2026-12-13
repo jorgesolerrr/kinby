@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -129,6 +130,7 @@ from kinby.workbench import WorkbenchServer, WorkbenchSteps, prepare_workspace
 if TYPE_CHECKING:
     # The hub pulls in the Docker SDK; only the hub command imports it at runtime.
     from kinby.hub import LifecycleRecovery
+    from kinby.hub.docker import ResourceLimits
 
 
 _LOG_FORMAT = "%(levelname)s %(name)s %(message)s"
@@ -617,6 +619,45 @@ async def _serve_workbench(
                 loop.remove_signal_handler(shutdown_signal)
 
 
+#: The container kinds whose limits `kinby hub` takes, by the ResourceLimits field each sets.
+_LIMITED_CONTAINERS = {
+    "instance": "instances",
+    "workbench": "workbenches",
+    "browser": "the browser service",
+    "setup": "setup and inspection containers",
+}
+_MEMORY_LIMIT = re.compile(r"[1-9][0-9]*[bkmg]?", re.IGNORECASE)
+
+
+def _memory_limit(value: str) -> str:
+    if _MEMORY_LIMIT.fullmatch(value) is None:
+        raise argparse.ArgumentTypeError(
+            f"memory limit {value!r} is not a whole number of b, k, m or g, such as 2g"
+        )
+    return value
+
+
+def _pids_limit(value: str) -> int:
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"process limit {value!r} is not a positive whole number")
+    return int(value)
+
+
+def _resource_limits(args: argparse.Namespace) -> ResourceLimits:
+    """The built-in limits, with each one a flag or its environment variable sets instead."""
+    from kinby.hub.docker import BUILT_IN_LIMITS, ContainerLimits, ResourceLimits
+
+    return ResourceLimits(
+        **{
+            kind: ContainerLimits(
+                memory=getattr(args, f"{kind}_memory") or getattr(BUILT_IN_LIMITS, kind).memory,
+                pids=getattr(args, f"{kind}_pids") or getattr(BUILT_IN_LIMITS, kind).pids,
+            )
+            for kind in _LIMITED_CONTAINERS
+        }
+    )
+
+
 async def _run_hub(
     directory: Path,
     source_directory: Path,
@@ -629,6 +670,7 @@ async def _run_hub(
     browser_image: str | None,
     browser_network: str,
     browser_cap: int,
+    limits: ResourceLimits,
 ) -> int:
     from docker.errors import DockerException
 
@@ -657,6 +699,7 @@ async def _run_hub(
                 browser_network=browser_network,
                 browser_cap=browser_cap,
                 redaction=redaction,
+                limits=limits,
             )
         except (DockerException, HubAlreadyRunning) as exc:
             print(f"Unable to start the Docker-backed hub: {exc}", file=sys.stderr)
@@ -994,6 +1037,20 @@ def main(
         default=3,
         help="how many browsers the browser service runs at once",
     )
+    for kind, containers in _LIMITED_CONTAINERS.items():
+        variable = f"KINBY_HUB_{kind.upper()}"
+        hub_parser.add_argument(
+            f"--{kind}-memory",
+            type=_memory_limit,
+            default=os.environ.get(f"{variable}_MEMORY"),
+            help=f"memory limit for {containers}, such as 2g (env {variable}_MEMORY)",
+        )
+        hub_parser.add_argument(
+            f"--{kind}-pids",
+            type=_pids_limit,
+            default=os.environ.get(f"{variable}_PIDS"),
+            help=f"process limit for {containers} (env {variable}_PIDS)",
+        )
     hub_parser.add_argument(
         "--web-app",
         type=Path,
@@ -1272,6 +1329,7 @@ def main(
                 args.browser_image,
                 args.browser_network,
                 args.browser_cap,
+                _resource_limits(args),
             )
         )
     if args.command == "workbench":
