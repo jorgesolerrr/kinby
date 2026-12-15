@@ -583,7 +583,11 @@ The typed set of commands and subscriptions every **client** uses to drive a ses
 
 ### Event
 
-One sequence-numbered record in a **thread**'s durable history. Events record turn activity and durable thread state. The event stream is what clients subscribe to and what the **transcript store** persists; replaying it reproduces a thread.
+One sequence-numbered record in a **thread**'s durable history. Events record turn activity and durable thread state. Replaying the events in the **transcript store** reproduces the thread.
+
+### Stream update
+
+A live change to the assistant's draft in a **thread**. It carries no sequence number. When the message ends, one **event** replaces the draft with the text and tells the reader whether the message completed, was interrupted or failed.
 
 ### Scope
 
