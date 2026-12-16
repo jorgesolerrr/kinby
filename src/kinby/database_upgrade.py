@@ -9,14 +9,15 @@ import sqlite3
 from collections.abc import Collection, Mapping
 from contextlib import closing
 from pathlib import Path
+from typing import cast
 
 from alembic.config import Config
 from alembic.runtime.environment import EnvironmentContext
 from alembic.runtime.migration import MigrationContext, MigrationInfo, MigrationStep, RevisionStep
 from alembic.script import ScriptDirectory
-from alembic.util import CommandError
 from sqlalchemy import Connection, create_engine
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 #: How long an upgrade waits for another one of the same database to finish.
@@ -57,7 +58,9 @@ def upgrade_database(database: Path, revisions: Path) -> None:
             try:
                 _upgrade(connection, database, script)
             except BaseException:
-                connection.exec_driver_sql("ROLLBACK")
+                # SQLite ends the transaction itself on some errors, such as a full disk.
+                if cast(sqlite3.Connection, connection.connection.driver_connection).in_transaction:
+                    connection.exec_driver_sql("ROLLBACK")
                 raise
             connection.exec_driver_sql("COMMIT")
     finally:
@@ -81,11 +84,8 @@ def _upgrade(connection: Connection, database: Path, script: ScriptDirectory) ->
 
 
 def _check_known(current: tuple[str, ...], database: Path, script: ScriptDirectory) -> None:
-    try:
-        known = len(current) == 1 and script.get_revision(current[0]) is not None
-    except CommandError:
-        known = False
-    if not known:
+    known = {revision.revision for revision in script.walk_revisions()}
+    if len(current) != 1 or current[0] not in known:
         raise DatabaseUpgradeError(
             f"{database.name} is at revision {', '.join(current)}, which this kinby does not "
             "know. A newer kinby may have upgraded it: run that one, or restore a backup."
@@ -127,7 +127,9 @@ def _layout(connection: Connection) -> Layout:
     return {
         table: [
             tuple(column)
-            for column in connection.exec_driver_sql(f"PRAGMA table_info('{table}')").all()
+            for column in connection.exec_driver_sql(
+                "SELECT * FROM pragma_table_info(?)", (table,)
+            ).all()
         ]
         for table in tables
     }
@@ -142,6 +144,7 @@ def _back_up(database: Path) -> None:
     backup = backup_path(database)
     partial = backup.with_name(f"{backup.name}.partial")
     try:
+        partial.unlink(missing_ok=True)
         with (
             closing(sqlite3.connect(database)) as source,
             closing(sqlite3.connect(partial)) as target,
@@ -178,8 +181,14 @@ def _apply(
         try:
             environment.run_migrations()
         except Exception as exc:
-            failed = pending[len(applied)].revision.revision
+            step = (
+                f"revision {pending[len(applied)].revision.revision}"
+                if len(applied) < len(pending)
+                else "its revision table"
+            )
+            # The hub shows the last line of the instance's output, so the cause fits on one.
+            cause = " ".join(str(exc.orig if isinstance(exc, DBAPIError) else exc).split())
             raise DatabaseUpgradeError(
-                f"{database.name} was not upgraded: revision {failed} failed: {exc}. It keeps "
-                "the schema, rows and revision it had."
+                f"{database.name} was not upgraded: {step} failed: {cause}. It keeps the "
+                "schema, rows and revision it had."
             ) from exc

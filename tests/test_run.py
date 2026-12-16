@@ -1,6 +1,8 @@
 import asyncio
 import os
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from io import StringIO
 from pathlib import Path
@@ -24,6 +26,8 @@ from kinby.core.events import EventLog
 from kinby.core.runtime_lock import runtime_lock
 from kinby.instance import Budgets, RecapPolicy, init_instance, load_instance, reload_manifest
 from tests.helpers import every_event
+
+_SERVE = "import sys; from kinby.cli import main; sys.exit(main(['serve', sys.argv[1]]))"
 
 
 class BlockingInput(StringIO):
@@ -407,8 +411,8 @@ def test_the_repl_refuses_to_start_beside_a_live_server(
     assert main(["repl", str(instance_path)]) == 0
 
 
-def test_an_instance_refuses_to_serve_a_database_a_newer_kinby_upgraded(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_an_instance_refuses_to_serve_a_database_a_newer_kinby_upgraded_and_says_why_last(
+    tmp_path: Path,
 ) -> None:
     instance_path = tmp_path / "alice"
     init_instance(instance_path)
@@ -418,12 +422,18 @@ def test_an_instance_refuses_to_serve_a_database_a_newer_kinby_upgraded(
         db.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
         db.execute("INSERT INTO alembic_version VALUES ('9999')")
 
-    refused = main(["serve", str(instance_path)])
+    # One pipe for both streams, as a container's log holds them: the hub reads its last line.
+    served = subprocess.run(
+        [sys.executable, "-c", _SERVE, str(instance_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
 
-    assert refused == 1
-    assert capsys.readouterr().err == (
+    assert served.returncode == 1
+    assert served.stdout.splitlines()[-1] == (
         "instance.sqlite is at revision 9999, which this kinby does not know. A newer kinby may "
-        "have upgraded it: run that one, or restore a backup.\n"
+        "have upgraded it: run that one, or restore a backup."
     )
 
 

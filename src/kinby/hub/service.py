@@ -3260,10 +3260,16 @@ class Hub:
             reason = str(exc)
         else:
             return
-        output = b"".join([chunk async for chunk in self._runtime.logs(record.runtime_id, tail=20)])
-        lines = output.decode(errors="replace").splitlines()
-        last = next((line for line in reversed(lines) if line.strip()), "")
-        raise ReplacementNotReady(f"{reason} {last}".strip())
+        raise ReplacementNotReady(f"{reason} {await self._last_output(record)}".strip())
+
+    async def _last_output(self, record: ManagedInstance) -> str:
+        """The container's last line of output, or nothing when it cannot be read."""
+        try:
+            chunks = [chunk async for chunk in self._runtime.logs(record.runtime_id, tail=20)]
+        except Exception:
+            return ""
+        lines = b"".join(chunks).decode(errors="replace").splitlines()
+        return next((line for line in reversed(lines) if line.strip()), "")
 
     async def _ready(self, record: ManagedInstance) -> bool:
         """An instance still booting has no endpoint yet, and that is not a failure."""

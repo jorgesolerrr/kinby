@@ -1,6 +1,7 @@
 """The Alembic runner on real SQLite files, with the revision chain in tests/revisions: 0001 makes a
 table, 0002 rebuilds it with a new column, and 0003 fails."""
 
+import re
 import shutil
 import sqlite3
 import threading
@@ -99,7 +100,7 @@ def test_reopening_a_current_database_changes_neither_it_nor_its_backup(
     assert backup_path(database).read_bytes() == backup
 
 
-@pytest.mark.parametrize("revision", ["0009", "not-a-revision"])
+@pytest.mark.parametrize("revision", ["0009", "not-a-revision", "head", "000", "0001+1"])
 def test_a_revision_this_kinby_does_not_know_is_refused_before_anything_is_written(
     tmp_path: Path, upgrades: Path, revision: str
 ) -> None:
@@ -108,7 +109,9 @@ def test_a_revision_this_kinby_does_not_know_is_refused_before_anything_is_writt
         db.execute("UPDATE alembic_version SET version_num = ?", (revision,))
     before = database.read_bytes()
 
-    with pytest.raises(DatabaseUpgradeError, match=f"revision {revision}, which this kinby"):
+    with pytest.raises(
+        DatabaseUpgradeError, match=f"revision {re.escape(revision)}, which this kinby"
+    ):
         upgrade_database(database, upgrades)
 
     assert database.read_bytes() == before
@@ -128,6 +131,17 @@ def test_an_unversioned_table_kinby_did_not_make_is_refused_before_anything_is_w
 
     assert database.read_bytes() == before
     assert not backup_path(database).exists()
+
+
+def test_an_unversioned_table_whose_name_holds_a_quote_is_refused(
+    tmp_path: Path, upgrades: Path
+) -> None:
+    database = tmp_path / "db.sqlite"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("""CREATE TABLE "user's" (id INTEGER PRIMARY KEY)""")
+
+    with pytest.raises(DatabaseUpgradeError, match="table user's is not one kinby made"):
+        upgrade_database(database, upgrades)
 
 
 def test_an_unversioned_layout_the_base_revision_made_is_adopted(
@@ -164,6 +178,49 @@ def test_a_failed_backup_stops_the_upgrade_and_keeps_the_previous_backup(
     upgrade_database(database, upgrades)
 
     assert _state(backup_path(database)) == before
+
+
+def test_a_partial_backup_an_earlier_upgrade_left_is_written_over(
+    tmp_path: Path, upgrades: Path
+) -> None:
+    database = _at_0001(tmp_path / "db.sqlite")
+    before = _state(database)
+    backup_path(database).with_name(f"{backup_path(database).name}.partial").write_bytes(b"torn")
+
+    upgrade_database(database, upgrades)
+
+    assert _state(backup_path(database)) == before
+
+
+def test_a_revision_sqlite_rolls_back_itself_fails_with_its_revision_and_cause(
+    tmp_path: Path,
+) -> None:
+    revisions = _chain(tmp_path, "0001_notes.py", "0002_tag_notes.py", "0003_conflicts.py")
+    database = _at_0001(tmp_path / "db.sqlite")
+    before = _state(database)
+
+    with pytest.raises(DatabaseUpgradeError) as refused:
+        upgrade_database(database, revisions)
+
+    assert str(refused.value) == (
+        "db.sqlite was not upgraded: revision 0003 failed: UNIQUE constraint failed: notes.id. "
+        "It keeps the schema, rows and revision it had."
+    )
+    assert _state(database) == before
+
+
+def test_a_version_table_that_cannot_be_made_fails_the_upgrade_with_the_cause(
+    tmp_path: Path, upgrades: Path
+) -> None:
+    database = tmp_path / "db.sqlite"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+        db.execute("CREATE INDEX alembic_version ON notes (body)")
+
+    with pytest.raises(
+        DatabaseUpgradeError, match="there is already an index named alembic_version"
+    ):
+        upgrade_database(database, upgrades)
 
 
 def test_databases_upgraded_at_once_upgrade_once_and_back_up_the_original(

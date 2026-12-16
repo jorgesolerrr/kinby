@@ -1472,6 +1472,8 @@ def main(
         InvalidNodeId,
         MemoryNodeError,
     ) as exc:
+        # A container's log holds both streams, and the reason must land after what came before.
+        sys.stdout.flush()
         print(exc, file=sys.stderr)
         return 1
     parser.print_help()
