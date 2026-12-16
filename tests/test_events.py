@@ -357,6 +357,34 @@ def test_a_draft_reaches_only_the_subscribers_of_its_own_thread(tmp_path: Path) 
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "closing",
+    [
+        TurnCompleted(input_tokens=0, output_tokens=0),
+        TurnInterrupted(),
+        TurnFailed(code=ErrorCode.INTERNAL, message="Provider failed."),
+    ],
+)
+def test_a_turn_closing_without_completing_its_message_drops_the_draft(
+    tmp_path: Path, closing: TurnClosingPayload
+) -> None:
+    async def scenario() -> None:
+        thread_id, turn_id, next_turn = uuid4(), uuid4(), uuid4()
+        event_log = EventLog(tmp_path)
+        started = await event_log.append(thread_id, turn_id, STARTED)
+        await event_log.update_draft(thread_id, StreamUpdate(message_id=uuid4(), text="Half"))
+        closed = await event_log.append(thread_id, turn_id, closing)
+
+        stream = await event_log.subscribe(thread_id)
+        later = await event_log.append(thread_id, next_turn, closing)
+        received = [await asyncio.wait_for(anext(stream.items), timeout=1) for _ in range(3)]
+        await stream.aclose()
+
+        assert received == [started, closed, later]
+
+    asyncio.run(scenario())
+
+
 def test_a_restarted_event_log_replays_committed_messages_and_drops_unfinished_drafts(
     tmp_path: Path,
 ) -> None:

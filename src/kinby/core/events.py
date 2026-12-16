@@ -21,6 +21,7 @@ from kinby.contracts import (
     SignalReceived,
     Stream,
     StreamUpdate,
+    is_turn_closing,
 )
 from kinby.core.clock import utc_now
 from kinby.instance.database import DELIVERY_ID, open_database
@@ -216,6 +217,9 @@ class EventLog:
                     )
             if isinstance(payload, MessageCompleted):
                 self._end_draft(thread_id, payload.message_id)
+            elif is_turn_closing(payload):
+                # A thread runs one turn at a time, so its drafts end with the turn.
+                self._drafts.pop(thread_id, None)
             for subscriber in self._subscribers.get(thread_id, set()):
                 subscriber.put_nowait(event)
         return event
