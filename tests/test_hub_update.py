@@ -247,6 +247,36 @@ def test_a_replacement_that_does_not_boot_fails_and_starts_no_older_image(tmp_pa
     asyncio.run(scenario())
 
 
+def test_a_replacement_that_refuses_its_database_fails_the_update_with_the_reason(tmp_path):
+    async def scenario() -> None:
+        runtime = FailingBoot()
+        runtime.log_output = (
+            b"booted\n"
+            b"instance.sqlite was not upgraded: revision 0002 failed: disk I/O error. It keeps "
+            b"the schema, rows and revision it had.\n\n"
+        )
+        hub = hub_at(
+            tmp_path / "hub", runtime=runtime, images=CandidateImages(), control=FakeControl()
+        )
+        client = hub_client(hub)
+        created = await started_instance(client, hub)
+
+        accepted = await client.call(
+            INSTANCE_UPDATE,
+            InstanceUpdateCommand(instance_id=created.instance_id, revision="v0.2.0"),
+        )
+        assert isinstance(accepted, LifecycleOperationResult)
+        outcome = await finished_operation(client, accepted)
+
+        assert outcome.state is OperationState.FAILED
+        assert outcome.detail.endswith(
+            "exited (1). instance.sqlite was not upgraded: revision 0002 failed: disk I/O "
+            "error. It keeps the schema, rows and revision it had."
+        )
+
+    asyncio.run(scenario())
+
+
 class CrashOnCandidate(CandidateImages):
     """Die the way a killed hub process does, while the candidate is being prepared."""
 

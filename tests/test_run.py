@@ -1,5 +1,7 @@
 import asyncio
 import os
+import sqlite3
+from contextlib import closing
 from io import StringIO
 from pathlib import Path
 from queue import Queue
@@ -403,6 +405,26 @@ def test_the_repl_refuses_to_start_beside_a_live_server(
     assert refused == 1
     assert str(os.getpid()) in refusal
     assert main(["repl", str(instance_path)]) == 0
+
+
+def test_an_instance_refuses_to_serve_a_database_a_newer_kinby_upgraded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    instance_path = tmp_path / "alice"
+    init_instance(instance_path)
+    state_dir = load_instance(instance_path).manifest.state_dir
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(state_dir / "instance.sqlite")) as db, db:
+        db.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+        db.execute("INSERT INTO alembic_version VALUES ('9999')")
+
+    refused = main(["serve", str(instance_path)])
+
+    assert refused == 1
+    assert capsys.readouterr().err == (
+        "instance.sqlite is at revision 9999, which this kinby does not know. A newer kinby may "
+        "have upgraded it: run that one, or restore a backup.\n"
+    )
 
 
 @pytest.mark.parametrize("routine_command", [["run", "news"], ["list"]])

@@ -6,69 +6,19 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from kinby.database_upgrade import upgrade_database
+
 DATABASE_NAME = "instance.sqlite"
+#: The instance database's revision history.
+REVISIONS = Path(__file__).with_name("revisions")
 _connecting = threading.Lock()
+_upgraded: set[Path] = set()
 #: A delivery's provider id, which its arrival event carries.
 DELIVERY_ID = "json_extract(payload, '$.delivery.delivery_id')"
 
-# An event's key is its thread and sequence. Its rowid keeps the order events were appended in.
-_SCHEMA = f"""
-CREATE TABLE IF NOT EXISTS events (
-    thread_id TEXT NOT NULL,
-    sequence INTEGER NOT NULL,
-    turn_id TEXT NOT NULL,
-    type TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    PRIMARY KEY (thread_id, sequence)
-);
-CREATE INDEX IF NOT EXISTS events_by_turn ON events (turn_id);
-CREATE INDEX IF NOT EXISTS events_by_type ON events (type, timestamp);
-CREATE INDEX IF NOT EXISTS events_by_delivery ON events ({DELIVERY_ID})
-    WHERE type = 'signal.received';
-CREATE TABLE IF NOT EXISTS heads (
-    thread_id TEXT PRIMARY KEY,
-    sequence INTEGER NOT NULL,
-    last_activity_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS waiting_deliveries (
-    turn_id TEXT PRIMARY KEY,
-    body TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS threads (
-    id TEXT PRIMARY KEY,
-    title TEXT,
-    created_at TEXT NOT NULL,
-    archived INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS reminders (
-    id TEXT PRIMARY KEY,
-    prompt TEXT NOT NULL,
-    title TEXT,
-    target_thread_id TEXT,
-    due_at TEXT NOT NULL,
-    timezone TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    status TEXT NOT NULL,
-    fired_at TEXT,
-    fired_thread_id TEXT,
-    fired_turn_id TEXT,
-    failure_reason TEXT
-);
-CREATE INDEX IF NOT EXISTS reminders_by_due ON reminders (status, due_at);
-CREATE TABLE IF NOT EXISTS config_changes (
-    file TEXT NOT NULL,
-    change TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS recalls (
-    run_id TEXT NOT NULL,
-    recall TEXT NOT NULL
-);
-"""
-
 
 def open_database(state_dir: Path) -> sqlite3.Connection:
-    """Connect to the instance database in *state_dir*, making it when missing.
+    """Connect to the instance database in *state_dir*, making or upgrading it when needed.
 
     Each statement commits on its own, and a write of several opens its transaction with
     ``BEGIN IMMEDIATE``. Any thread may use the connection, one thread at a time.
@@ -78,12 +28,17 @@ def open_database(state_dir: Path) -> sqlite3.Connection:
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    """Connect to the instance database at *path*, making its tables when missing."""
-    db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    """Connect to the instance database at *path*, upgrading it on its first open in this process.
+
+    Raises ``DatabaseUpgradeError`` when the database cannot be brought to the newest revision.
+    """
     # Two connections that switch a new database to WAL at once may fail without waiting.
     with _connecting:
+        if path not in _upgraded:
+            upgrade_database(path, REVISIONS)
+            _upgraded.add(path)
+        db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         db.execute("PRAGMA journal_mode = WAL")
-        db.executescript(_SCHEMA)
     # A commit waits for no disk sync: a power cut may lose the latest writes, never the database.
     db.execute("PRAGMA synchronous = NORMAL")
     return db

@@ -3243,17 +3243,27 @@ class Hub:
         """A container that runs is not an instance that booted.
 
         The replacement answers its own lifecycle endpoint before the update reports
-        success, so an image that fails against the data it now owns fails the update.
+        success, so an image that fails against the data it now owns fails the update. The
+        failure carries the instance's last line of output, which says why it refused to start,
+        such as the database revision that failed.
         """
         try:
             async with asyncio.timeout(READY_OBSERVE_SECONDS):
                 while not await self._ready(record):
                     await asyncio.sleep(_POLL_SECONDS)
-        except TimeoutError as exc:
-            raise ReplacementNotReady(
+        except TimeoutError:
+            reason = (
                 "The replacement did not answer its lifecycle endpoint within "
                 f"{READY_OBSERVE_SECONDS} seconds."
-            ) from exc
+            )
+        except ReplacementNotReady as exc:
+            reason = str(exc)
+        else:
+            return
+        output = b"".join([chunk async for chunk in self._runtime.logs(record.runtime_id, tail=20)])
+        lines = output.decode(errors="replace").splitlines()
+        last = next((line for line in reversed(lines) if line.strip()), "")
+        raise ReplacementNotReady(f"{reason} {last}".strip())
 
     async def _ready(self, record: ManagedInstance) -> bool:
         """An instance still booting has no endpoint yet, and that is not a failure."""
