@@ -35,7 +35,9 @@ from kinby.contracts import (
     FileChange,
     GateOutcome,
     MemoryRecapped,
+    MessageCompleted,
     MessageDelta,
+    MessageStatus,
     PermissionMode,
     RoutineListResult,
     RoutineRunOutcome,
@@ -468,6 +470,7 @@ async def _resume_parked_turn(
                 turn_id,
                 interrupter.requested,
                 repl_io,
+                started=True,
             )
         if isinstance(interrupter.result, ErrorEnvelope):
             _render_error(interrupter.result, repl_io.stderr)
@@ -486,14 +489,24 @@ async def _render_turn(
     turn_id: UUID,
     interrupted: asyncio.Event,
     repl_io: _ReplIO,
+    *,
+    started: bool = False,
 ) -> TurnClosingPayload | None:
     denied_calls: set[str] = set()
+    transcript = TerminalTranscript(repl_io.stdout, repl_io.stderr)
     async for result in subscription:
         if isinstance(result, ErrorEnvelope):
             _render_error(result, repl_io.stderr)
             return None
-        if isinstance(result, StreamUpdate) or result.turn_id != turn_id:
+        # An update names no turn. Only one turn runs on a thread, so once this one has started,
+        # the drafts are its own.
+        if isinstance(result, StreamUpdate):
+            if started:
+                transcript.show(result)
             continue
+        if result.turn_id != turn_id:
+            continue
+        started = True
         if isinstance(result.payload, ApprovalRequested):
             if not await _answer_approval(client, result, interrupted, repl_io):
                 return None
@@ -503,7 +516,7 @@ async def _render_turn(
             if not (
                 isinstance(result.payload, ToolResult) and result.payload.call_id in denied_calls
             ):
-                render_event(result, repl_io.stdout, repl_io.stderr)
+                transcript.show(result)
         if is_turn_closing(result.payload):
             return result.payload
     repl_io.stderr.write("INTERNAL: The thread subscription ended before completion.\n")
@@ -604,38 +617,60 @@ def _escape_terminal_text(text: str) -> str:
     return json.dumps(text)[1:-1]
 
 
-def render_event(event: Event, stdout: TextIO, stderr: TextIO) -> None:
-    match event.payload:
-        case MessageDelta(text=text):
-            stdout.write(text)
+class TerminalTranscript:
+    """Prints a thread's Events and Stream updates, each message's text once: a completed message
+    prints only what its draft did not (ADR 0141)."""
+
+    def __init__(self, stdout: TextIO, stderr: TextIO) -> None:
+        self._stdout = stdout
+        self._stderr = stderr
+        #: How much of each draft it printed, by message id.
+        self._drafted: dict[UUID, int] = {}
+
+    def show(self, item: Event | StreamUpdate) -> None:
+        stdout, stderr = self._stdout, self._stderr
+        if isinstance(item, StreamUpdate):
+            self._drafted[item.message_id] = self._drafted.get(item.message_id, 0) + len(item.text)
+            stdout.write(item.text)
             stdout.flush()
-        case ToolCall(name=name, arguments=arguments):
-            stdout.write(f"[tool.call] {name} {json.dumps(arguments, sort_keys=True)}\n")
-            stdout.flush()
-        case (
-            ToolGated(
-                name=name,
-                action=GateOutcome.DENY,
-            ) as gate
-        ):
-            reason = f": {gate.reason}" if gate.reason else ""
-            stdout.write(f"[tool.gated] {name} denied by {gate_denial_source(gate)}{reason}\n")
-            stdout.flush()
-        case ToolResult(name=name, output=output, error=error):
-            status = "error" if error else "ok"
-            stdout.write(f"[tool.result] {name} ({status}): {output}\n")
-            stdout.flush()
-        case Warning(sources=sources, message=message):
-            stderr.write(f"[warning] {', '.join(sources)}: {message}\n")
-            stderr.flush()
-        case TurnCompleted():
-            stdout.write("\n")
-            stdout.flush()
-        case TurnFailed(code=code, message=message):
-            stderr.write(f"{code.value}: {message}\n")
-            stderr.flush()
-        case TurnInterrupted():
-            stdout.write("(interrupted)\n")
-            stdout.flush()
-        case MemoryRecapped() | TurnRated():
-            pass
+            return
+        match item.payload:
+            case MessageCompleted(message_id=message_id, text=text, status=status):
+                stdout.write(text[self._drafted.pop(message_id, 0) :])
+                if text and status is not MessageStatus.COMPLETED:
+                    line_break = "" if text.endswith("\n") else "\n"
+                    stdout.write(f"{line_break}[message {status.value}]\n")
+                stdout.flush()
+            case MessageDelta(text=text):
+                stdout.write(text)
+                stdout.flush()
+            case ToolCall(name=name, arguments=arguments):
+                stdout.write(f"[tool.call] {name} {json.dumps(arguments, sort_keys=True)}\n")
+                stdout.flush()
+            case (
+                ToolGated(
+                    name=name,
+                    action=GateOutcome.DENY,
+                ) as gate
+            ):
+                reason = f": {gate.reason}" if gate.reason else ""
+                stdout.write(f"[tool.gated] {name} denied by {gate_denial_source(gate)}{reason}\n")
+                stdout.flush()
+            case ToolResult(name=name, output=output, error=error):
+                status = "error" if error else "ok"
+                stdout.write(f"[tool.result] {name} ({status}): {output}\n")
+                stdout.flush()
+            case Warning(sources=sources, message=message):
+                stderr.write(f"[warning] {', '.join(sources)}: {message}\n")
+                stderr.flush()
+            case TurnCompleted():
+                stdout.write("\n")
+                stdout.flush()
+            case TurnFailed(code=code, message=message):
+                stderr.write(f"{code.value}: {message}\n")
+                stderr.flush()
+            case TurnInterrupted():
+                stdout.write("(interrupted)\n")
+                stdout.flush()
+            case MemoryRecapped() | TurnRated():
+                pass

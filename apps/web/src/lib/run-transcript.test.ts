@@ -21,6 +21,31 @@ describe("an attempt's transcript", () => {
     ])
   })
 
+  it("reads a kinby turn's messages apart, beside old deltas, marking one cut short and skipping an empty one", () => {
+    const message = (message_id: string, text: string, status = "completed") => ({
+      type: "message.completed",
+      message_id,
+      text,
+      status,
+    })
+    const events = [
+      ...thread(
+        ["turn-1", started("Draft unit 3")],
+        ["turn-1", { type: "message.delta", text: "Reading " }],
+        ["turn-1", { type: "message.delta", text: "the brief." }],
+      ),
+      { payload: message("m1", "Drafted.") },
+      { payload: message("m2", "") },
+      { payload: message("m3", "Then", "interrupted") },
+    ]
+
+    expect(entries(JSON.parse(JSON.stringify(events)))).toEqual([
+      { kind: "say", text: "Reading the brief." },
+      { kind: "say", text: "Drafted." },
+      { kind: "say", text: "Then", status: "interrupted" },
+    ])
+  })
+
   it("reads a resumed kinby turn, which starts with no turn.started, and an event too large to read", () => {
     const events = thread(
       ["turn-1", { type: "message.delta", text: "Signed in." }],

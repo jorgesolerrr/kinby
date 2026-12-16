@@ -4,7 +4,9 @@ import type {
   GateDecider,
   GateOutcome,
   JsonValue,
+  MessageStatus,
   PageWrite,
+  StreamUpdate,
   TurnStarted,
   TurnVerdict,
   ViewChange,
@@ -82,9 +84,13 @@ export interface ParkedTakeover {
 
 type Step = TextStep | ToolStep | NotificationStep | ViewStep | CompactionStep
 
-interface TextStep {
+export interface TextStep {
   kind: "text"
   text: string
+  /** The message it shows. Text from historical deltas has none (ADR 0141). */
+  messageId?: string
+  /** How the message ended, or `draft` while it streams. */
+  status?: MessageStatus | "draft"
 }
 
 export interface ToolStep {
@@ -201,6 +207,43 @@ export function project(timeline: Timeline, event: Event): Timeline {
   }
 }
 
+/** The timeline with a Stream update grown into the draft of the turn that is running. */
+export function projectDraft(timeline: Timeline, update: StreamUpdate): Timeline {
+  // An update names no turn, and only one turn runs on a thread at a time.
+  const running = timeline.turns.findLast(
+    (turn) => turn.end === undefined && turn.startedBy.kind !== "kinby",
+  )
+  if (running === undefined) return timeline
+  const drafted = running.steps.some(
+    (step) => step.kind === "text" && step.messageId === update.message_id,
+  )
+  const steps: Step[] = drafted
+    ? running.steps.map((step) =>
+        step.kind === "text" && step.messageId === update.message_id
+          ? { ...step, text: step.text + update.text }
+          : step,
+      )
+    : [
+        ...running.steps,
+        { kind: "text", text: update.text, messageId: update.message_id, status: "draft" },
+      ]
+  return {
+    ...timeline,
+    turns: timeline.turns.map((turn) => (turn === running ? { ...running, steps } : turn)),
+  }
+}
+
+/** The timeline without its live drafts, which a new subscription sends whole again. */
+export function withoutDrafts(timeline: Timeline): Timeline {
+  return {
+    ...timeline,
+    turns: timeline.turns.map((turn) => ({
+      ...turn,
+      steps: turn.steps.filter((step) => step.kind !== "text" || step.status !== "draft"),
+    })),
+  }
+}
+
 function projectTurn(previous: TurnBlock, { payload, sequence, timestamp }: Event): TurnBlock {
   // Answering an approval or finishing a takeover appends nothing, so the turn's next event is
   // what ends the wait. The notifications recorded while it waits leave it standing.
@@ -209,13 +252,26 @@ function projectTurn(previous: TurnBlock, { payload, sequence, timestamp }: Even
     : { ...previous, approval: undefined, takeover: undefined }
   switch (payload.type) {
     case "message.delta": {
+      if (payload.text === "") return turn
       const last = turn.steps.at(-1)
-      return last?.kind === "text"
+      return last?.kind === "text" && last.messageId === undefined
         ? {
             ...turn,
             steps: [...turn.steps.slice(0, -1), { ...last, text: last.text + payload.text }],
           }
         : { ...turn, steps: [...turn.steps, { kind: "text", text: payload.text }] }
+    }
+    case "message.completed": {
+      const { message_id: messageId, text, status } = payload
+      const message: Step[] = text === "" ? [] : [{ kind: "text", text, messageId, status }]
+      const draft = turn.steps.findIndex(
+        (step) => step.kind === "text" && step.messageId === messageId,
+      )
+      return {
+        ...turn,
+        steps:
+          draft === -1 ? [...turn.steps, ...message] : turn.steps.toSpliced(draft, 1, ...message),
+      }
     }
     case "tool.call": {
       const call: ToolStep = {
