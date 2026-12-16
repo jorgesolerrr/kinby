@@ -10,6 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Spinner } from "@/components/ui/spinner"
 import { Toggle } from "@/components/ui/toggle"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { useCopy } from "@/hooks/use-copy"
 import { reason } from "@/lib/operation"
 import { nodePath, openNode } from "@/lib/selection"
 import { turnFigures } from "@/lib/stats"
@@ -143,14 +144,9 @@ function EndRow({
 }
 
 function CopyReply({ reply }: { reply: string }) {
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
-    await navigator.clipboard.writeText(reply)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2_000)
-  }
+  const { copied, copy } = useCopy()
   return (
-    <Button variant="ghost" size="icon-sm" aria-label="Copy" onClick={() => void copy()}>
+    <Button variant="ghost" size="icon-sm" aria-label="Copy" onClick={() => void copy(reply)}>
       {copied ? <CheckIcon /> : <CopyIcon />}
     </Button>
   )

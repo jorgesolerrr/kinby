@@ -12,6 +12,7 @@ import {
 
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { useCopy } from "@/hooks/use-copy"
 import { asksRedraw, postedError, postedHeight, viewDocument } from "@/lib/view-document"
 
 /** As many of the errors a page raises as the instance keeps. */
@@ -101,12 +102,7 @@ export function ViewFrame({
 }
 
 function PageErrors({ errors }: { errors: string[] }) {
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
-    await navigator.clipboard.writeText(errors.join("\n"))
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2_000)
-  }
+  const { copied, copy } = useCopy()
   return (
     <Alert variant="destructive">
       <CircleAlertIcon />
@@ -123,7 +119,7 @@ function PageErrors({ errors }: { errors: string[] }) {
         </ul>
       </AlertDescription>
       <AlertAction>
-        <Button size="sm" variant="outline" onClick={() => void copy()}>
+        <Button size="sm" variant="outline" onClick={() => void copy(errors.join("\n"))}>
           {copied ? <CheckIcon /> : <CopyIcon />}
           Copy
         </Button>

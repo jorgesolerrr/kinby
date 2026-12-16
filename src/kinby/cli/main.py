@@ -89,6 +89,7 @@ from kinby.core.runtime import boot_instance
 from kinby.core.runtime_lock import InstanceBusyError, runtime_lock
 from kinby.core.session_recalls import SessionAttempt, keep_recall, session_attempt
 from kinby.core.threads import ThreadStore
+from kinby.database_upgrade import DatabaseUpgradeError
 from kinby.instance import (
     PLACEHOLDER_MODEL,
     FeedbackPolicy,
@@ -1462,6 +1463,7 @@ def main(
                 client = _contract_client(instance, now)
                 return asyncio.run(_show_stats(client, command, instance.manifest.state_dir))
     except (
+        DatabaseUpgradeError,
         InstanceNotFoundError,
         InstanceBusyError,
         InsecureContractUrl,
@@ -1470,6 +1472,8 @@ def main(
         InvalidNodeId,
         MemoryNodeError,
     ) as exc:
+        # A container's log holds both streams, and the reason must land after what came before.
+        sys.stdout.flush()
         print(exc, file=sys.stderr)
         return 1
     parser.print_help()
