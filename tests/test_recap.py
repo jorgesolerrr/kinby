@@ -60,6 +60,7 @@ from kinby.memory.session_digest import MemorySearch, SessionDigest, digest_sess
 from tests.helpers import (
     cannot_restore,
     does_not_park,
+    events_only,
     every_event,
     fixed_permission_ceiling,
     fixed_turn_preparation,
@@ -2434,7 +2435,7 @@ def _recap_chat(
             {"thread_id": created.id, "message": message},
             {Scope.THREAD_OPERATE},
         )
-        events = (await event_log.subscribe(created.id)).items
+        events = events_only((await event_log.subscribe(created.id)).items)
         async with asyncio.timeout(5):
             async for event in events:
                 if isinstance(event.payload, MemoryRecapped):

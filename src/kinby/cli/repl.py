@@ -39,6 +39,7 @@ from kinby.contracts import (
     PermissionMode,
     RoutineListResult,
     RoutineRunOutcome,
+    StreamUpdate,
     ThreadApprovalRespondCommand,
     ThreadModeSetCommand,
     ThreadSubscribeCommand,
@@ -442,7 +443,7 @@ def _parked_routine_turn(routines: RoutineListResult | None, thread_id: UUID) ->
 
 async def _resume_parked_turn(
     client: ContractClient,
-    subscription: AsyncGenerator[Event | ErrorEnvelope],
+    subscription: AsyncGenerator[Event | StreamUpdate | ErrorEnvelope],
     thread_id: UUID,
     turn_id: UUID,
     repl_io: _ReplIO,
@@ -451,7 +452,11 @@ async def _resume_parked_turn(
         if isinstance(result, ErrorEnvelope):
             _render_error(result, repl_io.stderr)
             return None
-        if result.turn_id != turn_id or not isinstance(result.payload, ApprovalRequested):
+        if (
+            isinstance(result, StreamUpdate)
+            or result.turn_id != turn_id
+            or not isinstance(result.payload, ApprovalRequested)
+        ):
             continue
         interrupter = _InterruptOnSigint(client, thread_id)
         async with interrupter:
@@ -477,7 +482,7 @@ def _render_error(error: ErrorEnvelope, stderr: TextIO) -> None:
 
 async def _render_turn(
     client: ContractClient,
-    subscription: AsyncGenerator[Event | ErrorEnvelope],
+    subscription: AsyncGenerator[Event | StreamUpdate | ErrorEnvelope],
     turn_id: UUID,
     interrupted: asyncio.Event,
     repl_io: _ReplIO,
@@ -487,7 +492,7 @@ async def _render_turn(
         if isinstance(result, ErrorEnvelope):
             _render_error(result, repl_io.stderr)
             return None
-        if result.turn_id != turn_id:
+        if isinstance(result, StreamUpdate) or result.turn_id != turn_id:
             continue
         if isinstance(result.payload, ApprovalRequested):
             if not await _answer_approval(client, result, interrupted, repl_io):

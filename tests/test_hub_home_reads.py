@@ -34,6 +34,7 @@ from kinby.core.turns import Turns
 from kinby.hub import Hub, relay
 from kinby.hub.models import InstanceEndpoint
 from kinby.instance import Serve
+from tests.helpers import events_only
 from tests.test_factory_runs import started
 from tests.test_hub import FakeRuntime, hub_at, hub_client, started_instance
 from tests.test_hub_routing import control_token, instance_served
@@ -366,7 +367,7 @@ def test_hub_tools_are_on_turns_the_user_starts_only(
         )
         thread = store.create(None)
         await turns.wake(thread.id, "How is the hub going?", origin)
-        subscription = (await log.subscribe(thread.id)).items
+        subscription = events_only((await log.subscribe(thread.id)).items)
         async with asyncio.timeout(5):
             async for event in subscription:
                 if is_turn_closing(event.payload):

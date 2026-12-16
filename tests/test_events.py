@@ -1,5 +1,6 @@
 import asyncio
 import threading
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -11,6 +12,7 @@ from pydantic import ValidationError
 from kinby.contracts import (
     DeliveryArrival,
     DeliveryId,
+    ErrorCode,
     Event,
     EventType,
     MessageCompleted,
@@ -26,11 +28,13 @@ from kinby.contracts import (
     TakeoverRequested,
     ToolCall,
     ToolResult,
+    TurnClosingPayload,
     TurnCompleted,
     TurnFailed,
     TurnInterrupted,
     TurnStarted,
     Warning,
+    is_turn_closing,
 )
 from kinby.core.events import EventLog
 from tests.helpers import every_event, write_events
@@ -135,7 +139,7 @@ def test_finished_thread_replays_every_stored_event_in_order(tmp_path: Path) -> 
 
         assert stream.head_sequence == 3
         assert replayed == stored
-        assert [event.sequence for event in replayed] == [1, 2, 3]
+        assert [event.sequence for event in stored] == [1, 2, 3]
 
     asyncio.run(scenario())
 
@@ -222,6 +226,160 @@ def test_a_stream_update_never_enters_the_transcript_store(tmp_path: Path) -> No
         assert event_log.thread_events(thread_id) == [started]
         assert stream.head_sequence == started.sequence
         await stream.aclose()
+
+    asyncio.run(scenario())
+
+
+async def _until_closing(items: AsyncGenerator[Event | StreamUpdate]) -> list[Event | StreamUpdate]:
+    """A subscription's items up to and including the first that closes a turn."""
+    received: list[Event | StreamUpdate] = []
+    while not received or not (
+        isinstance(received[-1], Event) and is_turn_closing(received[-1].payload)
+    ):
+        received.append(await asyncio.wait_for(anext(items), timeout=1))
+    return received
+
+
+def test_a_subscriber_gets_the_replay_then_the_draft_so_far_then_live_updates(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        thread_id, turn_id, message_id = uuid4(), uuid4(), uuid4()
+        event_log = EventLog(tmp_path)
+        started = await event_log.append(thread_id, turn_id, STARTED)
+        await event_log.update_draft(thread_id, StreamUpdate(message_id=message_id, text="Hel"))
+        await event_log.update_draft(thread_id, StreamUpdate(message_id=message_id, text="lo"))
+
+        stream = await event_log.subscribe(thread_id)
+        await event_log.update_draft(thread_id, StreamUpdate(message_id=message_id, text=" there"))
+        completed = await event_log.append(
+            thread_id,
+            turn_id,
+            MessageCompleted(
+                message_id=message_id, text="Hello there", status=MessageStatus.COMPLETED
+            ),
+        )
+        closed = await event_log.append(
+            thread_id, turn_id, TurnCompleted(input_tokens=0, output_tokens=0)
+        )
+        received = await _until_closing(stream.items)
+        await stream.aclose()
+
+        assert received == [
+            started,
+            StreamUpdate(message_id=message_id, text="Hello"),
+            StreamUpdate(message_id=message_id, text=" there"),
+            completed,
+            closed,
+        ]
+        assert stream.head_sequence == started.sequence
+        assert [event.sequence for event in event_log.thread_events(thread_id)] == [1, 2, 3]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("status", "closing"),
+    [
+        (MessageStatus.COMPLETED, TurnCompleted(input_tokens=0, output_tokens=0)),
+        (MessageStatus.INTERRUPTED, TurnInterrupted()),
+        (MessageStatus.FAILED, TurnFailed(code=ErrorCode.INTERNAL, message="Provider failed.")),
+    ],
+)
+def test_a_reader_arriving_after_a_message_ends_reads_it_once_without_its_draft(
+    tmp_path: Path, status: MessageStatus, closing: TurnClosingPayload
+) -> None:
+    async def scenario() -> None:
+        thread_id, turn_id, message_id = uuid4(), uuid4(), uuid4()
+        event_log = EventLog(tmp_path)
+        started = await event_log.append(thread_id, turn_id, STARTED)
+        await event_log.update_draft(thread_id, StreamUpdate(message_id=message_id, text="Half"))
+        ended = await event_log.append(
+            thread_id, turn_id, MessageCompleted(message_id=message_id, text="Half", status=status)
+        )
+        closed = await event_log.append(thread_id, turn_id, closing)
+
+        stream = await event_log.subscribe(thread_id, after_sequence=started.sequence)
+        received = await _until_closing(stream.items)
+        await stream.aclose()
+
+        assert received == [ended, closed]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("subscribe_first", [True, False])
+def test_a_message_ending_as_a_reader_subscribes_reaches_it_once(
+    tmp_path: Path, subscribe_first: bool
+) -> None:
+    async def scenario() -> None:
+        thread_id, turn_id, message_id = uuid4(), uuid4(), uuid4()
+        event_log = EventLog(tmp_path)
+        started = await event_log.append(thread_id, turn_id, STARTED)
+        await event_log.update_draft(thread_id, StreamUpdate(message_id=message_id, text="Hello"))
+        subscribing = event_log.subscribe(thread_id, after_sequence=started.sequence)
+        completing = event_log.append(
+            thread_id,
+            turn_id,
+            MessageCompleted(message_id=message_id, text="Hello", status=MessageStatus.COMPLETED),
+        )
+
+        if subscribe_first:
+            stream, completed = await asyncio.gather(subscribing, completing)
+        else:
+            completed, stream = await asyncio.gather(completing, subscribing)
+        closed = await event_log.append(
+            thread_id, turn_id, TurnCompleted(input_tokens=0, output_tokens=0)
+        )
+        received = await _until_closing(stream.items)
+        await stream.aclose()
+
+        draft = [StreamUpdate(message_id=message_id, text="Hello")] if subscribe_first else []
+        assert received == [*draft, completed, closed]
+
+    asyncio.run(scenario())
+
+
+def test_a_draft_reaches_only_the_subscribers_of_its_own_thread(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        drafting, quiet, turn_id, message_id = uuid4(), uuid4(), uuid4(), uuid4()
+        event_log = EventLog(tmp_path)
+        await event_log.update_draft(drafting, StreamUpdate(message_id=message_id, text="Mine"))
+
+        stream = await event_log.subscribe(quiet)
+        await event_log.update_draft(drafting, StreamUpdate(message_id=message_id, text=" only"))
+        started = await event_log.append(quiet, turn_id, STARTED)
+        received = await asyncio.wait_for(anext(stream.items), timeout=1)
+        await stream.aclose()
+
+        assert received == started
+
+    asyncio.run(scenario())
+
+
+def test_a_restarted_event_log_replays_committed_messages_and_drops_unfinished_drafts(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        thread_id, turn_id, finished, unfinished = uuid4(), uuid4(), uuid4(), uuid4()
+        event_log = EventLog(tmp_path)
+        started = await event_log.append(thread_id, turn_id, STARTED)
+        await event_log.update_draft(thread_id, StreamUpdate(message_id=finished, text="Done."))
+        completed = await event_log.append(
+            thread_id,
+            turn_id,
+            MessageCompleted(message_id=finished, text="Done.", status=MessageStatus.COMPLETED),
+        )
+        await event_log.update_draft(thread_id, StreamUpdate(message_id=unfinished, text="Then"))
+        event_log.close()
+
+        restarted = EventLog(tmp_path)
+        stream = await restarted.subscribe(thread_id)
+        closed = await restarted.append(thread_id, turn_id, TurnInterrupted())
+        received = await _until_closing(stream.items)
+        await stream.aclose()
+
+        assert received == [started, completed, closed]
 
     asyncio.run(scenario())
 
@@ -529,7 +687,7 @@ def test_subscribing_while_threads_append_replays_its_thread_then_goes_live_once
         await subscribing.aclose()
 
         assert received == [event for event in appended if event.thread_id == thread_id]
-        assert [event.sequence for event in received] == [2, 3]
+        assert [event.sequence for event in received if isinstance(event, Event)] == [2, 3]
         assert subscribing.head_sequence == 1
 
     asyncio.run(scenario())
@@ -572,11 +730,7 @@ def test_subscriber_receives_replay_gap_then_live_events_once(tmp_path: Path) ->
             during_handoff,
             live,
         ]
-        assert [
-            received_gap.sequence,
-            received_during_handoff.sequence,
-            received_live.sequence,
-        ] == [2, 3, 4]
+        assert [replay_gap.sequence, during_handoff.sequence, live.sequence] == [2, 3, 4]
 
     asyncio.run(scenario())
 

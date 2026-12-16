@@ -1116,7 +1116,7 @@ export interface Contract {
     };
     "thread.subscribe": {
       command: ThreadSubscribeCommand;
-      item: Event;
+      item: Event | StreamUpdate;
     };
     "thread.takeover.start": {
       command: ThreadTakeoverStartCommand;
@@ -4624,6 +4624,14 @@ export interface ViewChanged {
   title: string;
   type: "view.changed";
   view: ViewId;
+}
+/**
+ * A live change to the draft of the message *message_id*. It has no sequence number, so it
+ * never enters the transcript store or moves a thread's head (ADR 0141).
+ */
+export interface StreamUpdate {
+  message_id: string;
+  text: string;
 }
 /**
  * Watch the page of the instance's turn parked on a takeover, frame by frame. The hub keeps

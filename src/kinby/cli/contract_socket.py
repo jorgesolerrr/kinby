@@ -7,11 +7,12 @@ import logging
 import random
 from collections.abc import AsyncGenerator, AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http import HTTPStatus
 from ipaddress import ip_address
 from itertools import count
 from urllib.parse import urlparse
+from uuid import UUID
 
 import aiohttp
 
@@ -19,6 +20,7 @@ from kinby.cli.client import ContractClient
 from kinby.contracts import (
     INSTANCE_SCOPES,
     RESULT_MODELS,
+    UPDATE_MODELS,
     AccessToken,
     CallFrame,
     CancelFrame,
@@ -34,6 +36,7 @@ from kinby.contracts import (
     ResultFrame,
     Scope,
     Stream,
+    StreamUpdate,
     SubscribedFrame,
     SubscribeFrame,
     UpdateToken,
@@ -104,6 +107,12 @@ class _Subscription:
     opened: asyncio.Future[int | ErrorEnvelope]
     items: asyncio.Queue[ContractModel | None]
     last_sequence: int = 0
+    update: type[ContractModel] | None = None
+    #: How much of each draft it has handed on, by message id.
+    drafted: dict[UUID, int] = field(default_factory=dict)
+    #: Where each draft goes on from since the last resubscribe, whose first update for it carries
+    #: the whole draft again (ADR 0141).
+    resumed_at: dict[UUID, int] = field(default_factory=dict)
 
     def frame(self) -> SubscribeFrame:
         """Ask from the last sequence seen, so asking again neither repeats nor skips an item."""
@@ -116,11 +125,28 @@ class _Subscription:
             {"id": self.id, "method": self.method, "params": params}
         )
 
+    def subscribed(self) -> None:
+        self.resumed_at = dict(self.drafted)
+
     def receive(self, payload: Mapping[str, object]) -> None:
+        if self.update is not None and _SEQUENCE not in payload:
+            update = _validated(self.update, payload)
+            if isinstance(update, StreamUpdate):
+                update = self._unseen(update)
+            if update is not None:
+                self.items.put_nowait(update)
+            return
         sequence = payload.get(_SEQUENCE)
         if isinstance(sequence, int):
             self.last_sequence = sequence
         self.items.put_nowait(_validated(self.item, payload))
+
+    def _unseen(self, update: StreamUpdate) -> StreamUpdate | None:
+        text = update.text[self.resumed_at.pop(update.message_id, 0) :]
+        if not text:
+            return None
+        self.drafted[update.message_id] = self.drafted.get(update.message_id, 0) + len(text)
+        return StreamUpdate(message_id=update.message_id, text=text)
 
     def fail(self, error: ErrorEnvelope) -> bool:
         """Answer a subscription that never opened; once open, an error is one more item."""
@@ -210,6 +236,7 @@ class ContractSocket:
             RESULT_MODELS[method],
             asyncio.get_running_loop().create_future(),
             asyncio.Queue(),
+            update=UPDATE_MODELS.get(method),
         )
         self._subscriptions[frame_id] = subscription
         await self._send(subscription.frame())
@@ -319,7 +346,10 @@ class ContractSocket:
 
     def _open(self, frame: SubscribedFrame) -> None:
         subscription = self._subscriptions.get(frame.id)
-        if subscription is not None and not subscription.opened.done():
+        if subscription is None:
+            return
+        subscription.subscribed()
+        if not subscription.opened.done():
             subscription.opened.set_result(frame.head_sequence)
 
     def _item(self, frame: ItemFrame) -> None:

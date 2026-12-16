@@ -73,6 +73,8 @@ function createThreadStore(client: Follower, threadId: string): ThreadStore {
         try {
           for await (const event of subscription) {
             if (!following) return
+            // The timeline shows no live draft yet: the turn writer still streams deltas.
+            if (!("sequence" in event)) continue
             // The list, not the event, holds the title the thread kept: a rename wins over the model.
             if (event.payload.type === "thread.titled") {
               threadList(client, "sidebar")

@@ -45,6 +45,7 @@ from kinby.memory import GraphStore
 from kinby.memory.facade import Episode, Fact, RecappedRun, RecappedTurn, new_node_id
 from kinby.memory.learning_review import FACT_LIMIT, MATCH_LIMIT, RECALLED_LIMIT, WORK_LIMIT
 from kinby.plugins.routines import load_routine
+from tests.helpers import events_only
 from tests.test_consolidation import fact
 from tests.test_routines import RoutineModel, fire, instance_at, no_recap, routine_file
 from tests.test_scheduler import FakeClock, call, runtime
@@ -241,7 +242,7 @@ def review(instance: Instance, model: ReviewingModel) -> list[Event]:
             store, log, runner, runner.prepare_for_turn, runner.permission_ceiling, no_recap
         )
         thread = store.create(None)
-        subscription = (await log.subscribe(thread.id)).items
+        subscription = events_only((await log.subscribe(thread.id)).items)
         await turns.wake(
             thread.id,
             "",

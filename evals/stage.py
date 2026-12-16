@@ -13,6 +13,7 @@ from kinby.contracts import (
     RoutineName,
     RoutineRunCommand,
     Scope,
+    StreamUpdate,
     ThreadSubscribeCommand,
     TurnCompleted,
     TurnFailed,
@@ -77,7 +78,7 @@ async def run_stage(
         async for item in items:
             if isinstance(item, ErrorEnvelope):
                 raise StageEvalError(f"The stream of {stage} failed: {item.message}")
-            if item.turn_id != accepted.turn_id:
+            if isinstance(item, StreamUpdate) or item.turn_id != accepted.turn_id:
                 continue
             if isinstance(item.payload, MessageDelta):
                 report.append(item.payload.text)

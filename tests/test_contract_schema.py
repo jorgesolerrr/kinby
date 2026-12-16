@@ -68,7 +68,7 @@ def test_the_schema_ties_every_method_name_to_its_command_and_result() -> None:
     }
     assert _object(subscription_schemas["thread.subscribe"])["properties"] == {
         "command": {"$ref": "#/$defs/ThreadSubscribeCommand"},
-        "item": {"$ref": "#/$defs/Event"},
+        "item": {"anyOf": [{"$ref": "#/$defs/Event"}, {"$ref": "#/$defs/StreamUpdate"}]},
     }
 
 
