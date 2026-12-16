@@ -6,24 +6,29 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
 from kinby.contracts import (
     DeliveryArrival,
     DeliveryId,
     Event,
     EventType,
+    MessageCompleted,
     MessageDelta,
+    MessageStatus,
     PermissionMode,
     RoutineName,
     RoutineOrigin,
     RoutineRunCommand,
     RoutineTrigger,
     SignalReceived,
+    StreamUpdate,
     TakeoverRequested,
     ToolCall,
     ToolResult,
     TurnCompleted,
     TurnFailed,
+    TurnInterrupted,
     TurnStarted,
     Warning,
 )
@@ -131,6 +136,92 @@ def test_finished_thread_replays_every_stored_event_in_order(tmp_path: Path) -> 
         assert stream.head_sequence == 3
         assert replayed == stored
         assert [event.sequence for event in replayed] == [1, 2, 3]
+
+    asyncio.run(scenario())
+
+
+def test_completed_messages_of_every_status_round_trip_through_the_event_log(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        thread_id = uuid4()
+        turn_id = uuid4()
+        event_log = EventLog(tmp_path)
+        payloads = [
+            MessageCompleted(message_id=uuid4(), text=f"An answer that {status}", status=status)
+            for status in MessageStatus
+        ]
+
+        stored = [await event_log.append(thread_id, turn_id, payload) for payload in payloads]
+
+        assert EventLog(tmp_path).thread_events(thread_id) == stored
+        assert [event.payload for event in stored] == payloads
+
+    asyncio.run(scenario())
+
+
+def test_completed_messages_follow_historical_deltas_without_moving_their_cursors(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        thread_id = uuid4()
+        old_turn, new_turn = uuid4(), uuid4()
+        event_log = EventLog(tmp_path)
+        history = [
+            await event_log.append(thread_id, old_turn, payload)
+            for payload in (
+                STARTED,
+                MessageDelta(text="Hel"),
+                MessageDelta(text="lo"),
+                TurnCompleted(input_tokens=1, output_tokens=1),
+            )
+        ]
+        old_cursor = history[1].sequence
+        event_log.close()
+
+        event_log = EventLog(tmp_path)
+        appended = [
+            await event_log.append(thread_id, new_turn, payload)
+            for payload in (
+                STARTED,
+                MessageCompleted(
+                    message_id=uuid4(), text="Checking.", status=MessageStatus.COMPLETED
+                ),
+                ToolCall(call_id="call-1", name="weather", arguments={}),
+                ToolResult(call_id="call-1", name="weather", output="18 C", error=False),
+                MessageCompleted(
+                    message_id=uuid4(), text="It is 18 C.", status=MessageStatus.INTERRUPTED
+                ),
+                TurnInterrupted(),
+            )
+        ]
+        stream = await event_log.subscribe(thread_id, after_sequence=old_cursor)
+        replayed = [await anext(stream.items) for _ in range(len(history) + len(appended) - 2)]
+        await stream.aclose()
+
+        assert event_log.thread_events(thread_id) == [*history, *appended]
+        assert [event.sequence for event in [*history, *appended]] == list(range(1, 11))
+        assert stream.head_sequence == 10
+        assert replayed == [*history[2:], *appended]
+
+    asyncio.run(scenario())
+
+
+def test_a_stream_update_never_enters_the_transcript_store(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        thread_id = uuid4()
+        turn_id = uuid4()
+        event_log = EventLog(tmp_path)
+        started = await event_log.append(thread_id, turn_id, STARTED)
+        update = StreamUpdate(message_id=uuid4(), text="Hel")
+
+        with pytest.raises(ValidationError):
+            await event_log.append(thread_id, turn_id, update)  # ty: ignore[invalid-argument-type]
+        stream = await event_log.subscribe(thread_id)
+
+        assert event_log.thread_events(thread_id) == [started]
+        assert stream.head_sequence == started.sequence
+        await stream.aclose()
 
     asyncio.run(scenario())
 
