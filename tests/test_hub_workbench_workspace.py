@@ -240,6 +240,7 @@ def test_a_workbench_from_before_command_lists_holds_none_and_takes_one(tmp_path
     hub.close()
     with sqlite3.connect(tmp_path / "hub" / "registry.sqlite") as connection:
         connection.execute("ALTER TABLE workbenches DROP COLUMN commands")
+        connection.execute("DROP TABLE alembic_version")
     client = hub_client(hub_at(tmp_path / "hub"))
 
     async def scenario() -> None:

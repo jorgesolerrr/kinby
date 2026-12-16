@@ -145,6 +145,40 @@ def test_an_unversioned_layout_the_base_revision_made_is_adopted(
     )
 
 
+def _with_legacy_columns(path: Path, column: str) -> Path:
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            f"CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, {column} TEXT)"
+        )
+        db.execute("INSERT INTO notes (body) VALUES ('first')")
+        db.execute("CREATE TABLE drafts (id INTEGER PRIMARY KEY, body TEXT)")
+    return path
+
+
+def test_an_unversioned_layout_with_columns_the_base_revision_upgrades_is_adopted(
+    tmp_path: Path,
+) -> None:
+    revisions = _chain(tmp_path, "0001_notes_from_drafts.py", "0002_tag_notes.py")
+    database = _with_legacy_columns(tmp_path / "db.sqlite", "title")
+
+    upgrade_database(database, revisions)
+
+    assert _state(database)[1:] == ([(1, "first", "kept")], [("0002",)])
+
+
+def test_an_unversioned_column_the_base_revision_does_not_name_is_refused(
+    tmp_path: Path,
+) -> None:
+    revisions = _chain(tmp_path, "0001_notes_from_drafts.py", "0002_tag_notes.py")
+    database = _with_legacy_columns(tmp_path / "db.sqlite", "author")
+    before = database.read_bytes()
+
+    with pytest.raises(DatabaseUpgradeError, match="table notes is not one kinby made"):
+        upgrade_database(database, revisions)
+
+    assert database.read_bytes() == before
+
+
 def test_a_failed_backup_stops_the_upgrade_and_keeps_the_previous_backup(
     tmp_path: Path, upgrades: Path
 ) -> None:

@@ -41,8 +41,8 @@ def upgrade_database(database: Path, revisions: Path) -> None:
     """Apply every revision in *revisions* that *database* lacks, all or none.
 
     An empty database runs the whole history. One without a revision is adopted when each of its
-    tables matches the base revision's, and then runs the whole history too, so the base revision
-    makes only what is missing. An existing database is backed up first.
+    tables is one the base revision knows, and then runs the whole history too, so the base
+    revision makes only what is missing. An existing database is backed up first.
     """
     script = ScriptDirectory(str(revisions), version_locations=[str(revisions)])
     engine = create_engine(
@@ -93,9 +93,19 @@ def _check_known(current: tuple[str, ...], database: Path, script: ScriptDirecto
 
 
 def _check_unversioned(layout: Layout, database: Path, script: ScriptDirectory) -> None:
+    """Each table must match the base revision's. A base revision that names ``legacy_columns``
+    upgrades older tables itself, so each table then needs only columns it makes or names there."""
     base = _base_layout(script)
+    revision = script.get_revision(_base(script))
+    assert revision is not None
+    legacy: Mapping[str, Collection[str]] | None = getattr(revision.module, "legacy_columns", None)
     for table, columns in layout.items():
-        if base.get(table) != columns:
+        if legacy is None:
+            known = base.get(table) == columns
+        else:
+            names = {column[1] for column in base.get(table, [])} | set(legacy.get(table, ()))
+            known = {column[1] for column in columns} <= names
+        if not known:
             raise DatabaseUpgradeError(
                 f"{database.name} has no revision and its table {table} is not one kinby "
                 "made, so it was left untouched."

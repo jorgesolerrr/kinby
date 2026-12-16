@@ -970,6 +970,7 @@ def test_a_run_stopped_before_run_stops_were_recorded_tells_only_attempts_after_
     hub.close()
     with sqlite3.connect(directory / "registry.sqlite") as connection:
         connection.execute("DROP TABLE run_stops")
+        connection.execute("DROP TABLE alembic_version")
     control.stops.clear()
     upgraded = factory_hub(directory, control, runtime)
 
@@ -1545,6 +1546,7 @@ def test_a_run_from_before_runs_named_their_instance_belongs_to_its_factorys_new
         connection.execute("DROP INDEX factory_runs_by_instance")
         connection.execute("DROP INDEX factory_runs_by_creation")
         connection.execute("ALTER TABLE factory_runs DROP COLUMN instance_id")
+        connection.execute("DROP TABLE alembic_version")
     reopened = factory_hub(directory, FakeControl(), FakeRuntime())
 
     found = asyncio.run(detail(reopened, run_id))

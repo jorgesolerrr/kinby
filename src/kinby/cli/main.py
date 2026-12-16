@@ -702,7 +702,7 @@ async def _run_hub(
                 redaction=redaction,
                 limits=limits,
             )
-        except (DockerException, HubAlreadyRunning) as exc:
+        except (DockerException, HubAlreadyRunning, DatabaseUpgradeError) as exc:
             print(f"Unable to start the Docker-backed hub: {exc}", file=sys.stderr)
             return 1
         print(f"hub id: {hub.registry.hub_id()}")
