@@ -288,17 +288,41 @@ def test_hub_token_rotate_replaces_the_token_and_ends_sessions(tmp_path, capsys)
     assert access.session_open(session) is False
 
 
-def test_a_hub_refuses_to_start_on_a_registry_a_newer_kinby_upgraded(tmp_path, capsys):
-    directory = tmp_path / "hub"
+_NEWER_REVISION = (
+    "registry.sqlite is at revision 9999, which this kinby does not know. A newer kinby may have "
+    "upgraded it: run that one, or restore a backup.\n"
+)
+
+
+def _upgraded_by_a_newer_kinby(directory: Path) -> None:
     HubRegistry(directory).close()
     with sqlite3.connect(directory / "registry.sqlite") as connection:
         connection.execute("UPDATE alembic_version SET version_num = '9999'")
 
+
+def test_a_hub_refuses_to_start_on_a_registry_a_newer_kinby_upgraded(tmp_path, capsys):
+    directory = tmp_path / "hub"
+    _upgraded_by_a_newer_kinby(directory)
+
     refused = main(["hub", str(directory)])
 
     assert refused == 1
-    assert capsys.readouterr().err == (
-        "Unable to start the Docker-backed hub: registry.sqlite is at revision 9999, which this "
-        "kinby does not know. A newer kinby may have upgraded it: run that one, or restore a "
-        "backup.\n"
-    )
+    assert capsys.readouterr().err == f"Unable to start the Docker-backed hub: {_NEWER_REVISION}"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["token", "rotate"],
+        ["update-token", "rotate"],
+        ["signals", "00000000-0000-0000-0000-000000000001"],
+    ],
+)
+def test_a_hub_command_refuses_a_registry_a_newer_kinby_upgraded(tmp_path, capsys, command):
+    directory = tmp_path / "hub"
+    _upgraded_by_a_newer_kinby(directory)
+
+    refused = main(["hub", str(directory), *command])
+
+    assert refused == 1
+    assert capsys.readouterr() == ("", _NEWER_REVISION)

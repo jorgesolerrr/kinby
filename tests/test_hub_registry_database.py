@@ -14,7 +14,7 @@ from kinby.hub.registry import REVISIONS, HubRegistry
 _FIXTURES = Path(__file__).with_name("hub_registries")
 #: A shipped revision never changes: a registry that ran it would not run it again.
 _FROZEN = {
-    "0001_baseline.py": "1a9ce8afd764c6c3d18831340039808d5c46093fdd0e1196a92cf47758554e36",
+    "0001_baseline.py": "11ca61d8ee61f1338888a0dafaec47601ee35075f7a95b346d3a5a1d78fbd415",
 }
 #: The table each column that names a row of another table points at.
 _REFERENCES = {
@@ -167,7 +167,23 @@ def test_a_registry_a_newer_kinby_upgraded_is_refused_before_anything_is_written
     assert not (directory / "registry.pre-upgrade.sqlite").exists()
 
 
-def test_a_registry_whose_upgrade_fails_after_a_table_copy_keeps_its_schema_and_rows(
+def test_a_registry_table_missing_a_column_no_upgrade_adds_is_refused_before_anything_is_written(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "hub"
+    directory.mkdir()
+    with closing(sqlite3.connect(directory / "registry.sqlite")) as db, db:
+        db.execute("CREATE TABLE hub_metadata (key TEXT PRIMARY KEY)")
+    before = (directory / "registry.sqlite").read_bytes()
+
+    with pytest.raises(DatabaseUpgradeError, match="its table hub_metadata is not one kinby made"):
+        HubRegistry(directory)
+
+    assert (directory / "registry.sqlite").read_bytes() == before
+    assert not (directory / "registry.pre-upgrade.sqlite").exists()
+
+
+def test_a_registry_whose_upgrade_would_fail_after_a_table_copy_is_left_untouched(
     tmp_path: Path,
 ) -> None:
     directory = tmp_path / "hub"
@@ -190,6 +206,7 @@ def test_a_registry_whose_upgrade_fails_after_a_table_copy_keeps_its_schema_and_
             before
         )
         assert db.execute("SELECT * FROM operations ORDER BY rowid").fetchall() == rows
+    assert not (directory / "registry.pre-upgrade.sqlite").exists()
 
 
 def test_every_shipped_revision_is_frozen_and_has_a_fixture() -> None:

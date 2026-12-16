@@ -8,21 +8,9 @@ from alembic import op
 revision = "0001"
 down_revision = None
 
-#: The tables and columns of older registries that this revision drops.
-legacy_columns = {
-    "instances": (
-        "package_id",
-        "package_distribution",
-        "package_version",
-        "package_image_recipe",
-        "package_commit_url",
-        "package_commit_sha",
-    ),
-    "image_artifacts": ("package_selection",),
-    "operations": ("selection",),
-    "package_descriptions": ("selection", "image_id", "description"),
-    "factory_members": ("instance_id", "factory", "name", "recipe", "setup", "baseline"),
-}
+#: Columns an older registry holds without NOT NULL and keeps that way: rows from before them hold
+#: NULL.
+nullable_columns = {"git_skills": ("hash",)}
 
 _TABLES = (
     """CREATE TABLE IF NOT EXISTS instances (
@@ -440,11 +428,19 @@ def _drop_packages() -> None:
     Every instance keeps its record. Of the descriptions, only the base image's still describes
     something an instance can be created from.
     """
-    for table in ("instances", "image_artifacts", "operations"):
-        existing = _columns(table)
-        for column in legacy_columns[table]:
-            if column in existing:
-                op.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    _drop_columns(
+        "instances",
+        (
+            "package_id",
+            "package_distribution",
+            "package_version",
+            "package_image_recipe",
+            "package_commit_url",
+            "package_commit_sha",
+        ),
+    )
+    _drop_columns("image_artifacts", ("package_selection",))
+    _drop_columns("operations", ("selection",))
     if "package_descriptions" not in _tables():
         return
     row = (
@@ -472,6 +468,13 @@ def _columns(table: str) -> dict[str, bool]:
     """Each column of *table*, by name, and whether it is NOT NULL."""
     rows = op.get_bind().exec_driver_sql(f"PRAGMA table_info({table})")
     return {row[1]: bool(row[3]) for row in rows}
+
+
+def _drop_columns(table: str, columns: tuple[str, ...]) -> None:
+    existing = _columns(table)
+    for name in columns:
+        if name in existing:
+            op.execute(f"ALTER TABLE {table} DROP COLUMN {name}")
 
 
 def _add_columns(table: str, columns: dict[str, str]) -> None:

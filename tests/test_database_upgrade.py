@@ -1,5 +1,6 @@
-"""The Alembic runner on real SQLite files, with the revision chain in tests/revisions: 0001 makes a
-table, 0002 rebuilds it with a new column, and 0003 fails."""
+"""The Alembic runner on real SQLite files, with the revision chains in tests/revisions: 0001
+makes a table, or also upgrades an older layout of it, 0002 rebuilds it with a new column, and
+0003 adds another or fails."""
 
 import shutil
 import sqlite3
@@ -71,6 +72,27 @@ def test_an_upgrade_applies_every_pending_revision_and_keeps_a_backup(
         [("0002",)],
     )
     assert _state(backup_path(database)) == before
+
+
+def test_a_database_several_revisions_behind_runs_each_in_order_and_keeps_one_backup(
+    tmp_path: Path,
+) -> None:
+    revisions = _chain(tmp_path, "0001_notes.py", "0002_tag_notes.py", "0003_pin_notes.py")
+    database = _at_0001(tmp_path / "db.sqlite")
+    before = _state(database)
+
+    upgrade_database(database, revisions)
+
+    assert _state(database)[1:] == (
+        [(1, "first", "kept", 0), (2, "second", "kept", 0)],
+        [("0003",)],
+    )
+    assert ("index", "notes_by_tag") in [row[:2] for row in _state(database)[0]]
+    assert _state(backup_path(database)) == before
+    assert sorted(path.name for path in tmp_path.glob("db*")) == [
+        "db.pre-upgrade.sqlite",
+        "db.sqlite",
+    ]
 
 
 def test_an_empty_database_runs_the_whole_history_and_needs_no_backup(
@@ -145,7 +167,7 @@ def test_an_unversioned_layout_the_base_revision_made_is_adopted(
     )
 
 
-def _with_legacy_columns(path: Path, column: str) -> Path:
+def _with_older_tables(path: Path, column: str) -> Path:
     with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             f"CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, {column} TEXT)"
@@ -159,24 +181,41 @@ def test_an_unversioned_layout_with_columns_the_base_revision_upgrades_is_adopte
     tmp_path: Path,
 ) -> None:
     revisions = _chain(tmp_path, "0001_notes_from_drafts.py", "0002_tag_notes.py")
-    database = _with_legacy_columns(tmp_path / "db.sqlite", "title")
+    database = _with_older_tables(tmp_path / "db.sqlite", "title")
 
     upgrade_database(database, revisions)
 
     assert _state(database)[1:] == ([(1, "first", "kept")], [("0002",)])
 
 
-def test_an_unversioned_column_the_base_revision_does_not_name_is_refused(
+def test_an_unversioned_column_the_base_revision_does_not_drop_is_refused(
     tmp_path: Path,
 ) -> None:
     revisions = _chain(tmp_path, "0001_notes_from_drafts.py", "0002_tag_notes.py")
-    database = _with_legacy_columns(tmp_path / "db.sqlite", "author")
+    database = _with_older_tables(tmp_path / "db.sqlite", "author")
     before = database.read_bytes()
 
     with pytest.raises(DatabaseUpgradeError, match="table notes is not one kinby made"):
         upgrade_database(database, revisions)
 
     assert database.read_bytes() == before
+
+
+def test_an_unversioned_table_missing_a_column_the_base_revision_does_not_add_is_refused(
+    tmp_path: Path,
+) -> None:
+    revisions = _chain(tmp_path, "0001_notes_from_drafts.py", "0002_tag_notes.py")
+    database = tmp_path / "db.sqlite"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY)")
+    backup_path(database).write_bytes(b"the previous backup")
+    before = database.read_bytes()
+
+    with pytest.raises(DatabaseUpgradeError, match="table notes is not one kinby made"):
+        upgrade_database(database, revisions)
+
+    assert database.read_bytes() == before
+    assert backup_path(database).read_bytes() == b"the previous backup"
 
 
 def test_a_failed_backup_stops_the_upgrade_and_keeps_the_previous_backup(

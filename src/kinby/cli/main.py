@@ -759,16 +759,17 @@ def _set_signal_alias(directory: Path, instance_id: str) -> int:
 def _rotate_access_token(directory: Path) -> int:
     from kinby.hub import HubAccess, HubRegistry
 
+    access = HubAccess(HubRegistry(directory), SecretRegistry())
     print("The previous access token and its sessions are now closed:")
-    print(f"access token: {HubAccess(HubRegistry(directory), SecretRegistry()).rotate()}")
+    print(f"access token: {access.rotate()}")
     return 0
 
 
 def _rotate_update_token(directory: Path) -> int:
     from kinby.hub import HubAccess, HubRegistry
 
-    print("This token can only run instance updates. Any previous update token is now refused:")
     access = HubAccess(HubRegistry(directory), SecretRegistry())
+    print("This token can only run instance updates. Any previous update token is now refused:")
     print(f"update token: {access.rotate_update_token()}")
     return 0
 
@@ -1305,12 +1306,16 @@ def main(
         print(f"Created instance at {path}")
         return 0
     if args.command == "hub":
-        if args.hub_command == "token":
-            return _rotate_access_token(args.directory)
-        if args.hub_command == "update-token":
-            return _rotate_update_token(args.directory)
-        if args.hub_command == "signals":
-            return _set_signal_alias(args.directory, args.instance_id)
+        try:
+            if args.hub_command == "token":
+                return _rotate_access_token(args.directory)
+            if args.hub_command == "update-token":
+                return _rotate_update_token(args.directory)
+            if args.hub_command == "signals":
+                return _set_signal_alias(args.directory, args.instance_id)
+        except DatabaseUpgradeError as exc:
+            print(exc, file=sys.stderr)
+            return 1
         try:
             listen = parse_listen(args.listen)
         except ValueError as exc:
