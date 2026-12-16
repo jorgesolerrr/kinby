@@ -31,6 +31,7 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
+import { useCopy } from "@/hooks/use-copy"
 import { useHubCall } from "@/hooks/use-hub-call"
 import { useRead } from "@/hooks/use-read"
 import {
@@ -228,7 +229,7 @@ function McpServerEditor({
   const [draft, setDraft] = useState(() => draftOf(opened.server))
   const [saved, setSaved] = useState(false)
   const [stale, setStale] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useCopy()
   const { busy, refused, failure, ask } = useHubCall()
   const { name: named, other, ...fieldsRefused } = reasonsByField(refused)
   const unshown = [named, other].filter((reason) => reason !== undefined).join(" ")
@@ -263,11 +264,6 @@ function McpServerEditor({
       setDraft(draftOf(read.server))
       setStale(false)
     })
-  const copy = async () => {
-    await navigator.clipboard.writeText(copiedEntry(name, serverOf(draft)))
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2_000)
-  }
 
   return (
     <>
@@ -299,7 +295,11 @@ function McpServerEditor({
       {failure !== undefined && <Failure error={failure} />}
       {unshown !== "" && <Refusal reason={unshown} />}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <Button variant="outline" size="sm" onClick={() => void copy()}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void copy(copiedEntry(name, serverOf(draft)))}
+        >
           {copied ? <CheckIcon data-icon="inline-start" /> : <CopyIcon data-icon="inline-start" />}
           Copy as JSON
         </Button>

@@ -57,6 +57,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
+import { useCopy } from "@/hooks/use-copy"
 import { useRead } from "@/hooks/use-read"
 import { type FieldInput, initialInput, setupValue } from "@/lib/creation"
 import { instanceName } from "@/lib/instances"
@@ -576,14 +577,9 @@ function ChannelRow({
 }
 
 function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
-    await navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2_000)
-  }
+  const { copied, copy } = useCopy()
   return (
-    <Button variant="outline" size="icon" aria-label="Copy" onClick={() => void copy()}>
+    <Button variant="outline" size="icon" aria-label="Copy" onClick={() => void copy(text)}>
       {copied ? <CheckIcon /> : <CopyIcon />}
     </Button>
   )
