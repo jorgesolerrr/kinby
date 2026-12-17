@@ -28,7 +28,8 @@ from kinby.contracts import (
     Engine,
     EventType,
     MemoryRecapped,
-    MessageDelta,
+    MessageCompleted,
+    MessageStatus,
     NodeId,
     RoutineOrigin,
     RunStop,
@@ -45,6 +46,7 @@ from kinby.contracts import (
     Warning,
     is_turn_closing,
 )
+from kinby.core.messages import with_messages
 from kinby.core.model_calls import completed_model_call
 from kinby.core.models import init_model
 from kinby.instance import Instance, RecapPolicy, reload_manifest
@@ -687,7 +689,10 @@ def _run_description(stop: RunStop) -> str:
 def _render_turn(events: list[Event], calls: list[ToolCall]) -> str:
     started = next(event.payload for event in events if isinstance(event.payload, TurnStarted))
     assistant_text = "".join(
-        event.payload.text for event in events if isinstance(event.payload, MessageDelta)
+        event.payload.text
+        for event in with_messages(events)
+        if isinstance(event.payload, MessageCompleted)
+        and event.payload.status is MessageStatus.COMPLETED
     )
     results = {
         event.payload.call_id: event.payload

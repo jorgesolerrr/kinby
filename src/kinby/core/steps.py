@@ -22,12 +22,14 @@ from pydantic import JsonValue
 from kinby.contracts import (
     CodeStepRun,
     Event,
-    MessageDelta,
+    MessageCompleted,
+    MessageStatus,
     StepEnding,
     StepResult,
     StepRunCommand,
     ToolCall,
 )
+from kinby.core.messages import with_messages
 from kinby.plugins.errors import exception_message
 from kinby.plugins.hooks import Hook, HookResult, NeedsHuman, StepEnd
 from kinby.plugins.tools import Tool
@@ -193,12 +195,12 @@ async def run_subprocess(
 
 
 def last_message(events: Sequence[Event]) -> str:
-    """What the agent said after its last tool call."""
+    """What the agent said after its last tool call, in the messages it completed."""
     text = ""
-    for event in events:
+    for event in with_messages(events):
         match event.payload:
-            case MessageDelta(text=delta):
-                text += delta
+            case MessageCompleted(text=said, status=MessageStatus.COMPLETED):
+                text += said
             case ToolCall():
                 text = ""
     return text.strip()

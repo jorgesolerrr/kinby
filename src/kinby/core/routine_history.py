@@ -10,7 +10,7 @@ from kinby.contracts import (
     DeliveryArrival,
     Event,
     EventType,
-    MessageDelta,
+    MessageCompleted,
     RoutineFailureHandled,
     RoutineFailuresReset,
     RoutineLastRun,
@@ -27,6 +27,7 @@ from kinby.contracts import (
     TurnStarted,
     is_turn_closing,
 )
+from kinby.core.messages import with_messages
 from kinby.core.turn_metrics import TurnKey
 
 #: The events the routine history folds, but for a run's text: only the run's own turn holds it.
@@ -85,7 +86,7 @@ def routine_history(events: Iterable[Event]) -> RoutineHistories:
     handled: set[TurnKey] = set()
     failures: dict[TurnKey, UnhandledFailure] = {}
     pending: dict[TurnKey, tuple[RoutineName, PendingDelivery]] = {}
-    for receipt_order, event in enumerate(events):
+    for receipt_order, event in enumerate(with_messages(events)):
         key = TurnKey(event.thread_id, event.turn_id)
         payload = event.payload
         if isinstance(payload, SignalReceived):
@@ -133,8 +134,8 @@ def routine_history(events: Iterable[Event]) -> RoutineHistories:
             name, run = runs[key]
             history = histories[name]
             match payload:
-                case MessageDelta(text=delta):
-                    texts[key] += delta
+                case MessageCompleted(text=said):
+                    texts[key] += said
                     run.first_line = texts[key].split("\n", 1)[0]
                 case ToolCall():
                     texts[key] = ""

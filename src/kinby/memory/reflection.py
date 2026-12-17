@@ -18,7 +18,8 @@ from kinby.contracts import (
     GateDecider,
     GateOutcome,
     MemoryConsolidated,
-    MessageDelta,
+    MessageCompleted,
+    MessageStatus,
     NodeId,
     RoutineName,
     RoutineOrigin,
@@ -28,6 +29,7 @@ from kinby.contracts import (
     TurnCompleted,
     TurnStarted,
 )
+from kinby.core.messages import with_messages
 from kinby.memory.facade import Episode, Fact
 from kinby.plugins.tools import Tool, tool
 
@@ -176,7 +178,7 @@ def _dream_report(started: Event, events: Iterable[Event]) -> _DreamReport:
     text = ""
     calls: dict[str, _Proposal] = {}
     begun = False
-    for event in events:
+    for event in with_messages(events):
         payload = event.payload
         if event.thread_id != started.thread_id:
             continue
@@ -186,8 +188,8 @@ def _dream_report(started: Event, events: Iterable[Event]) -> _DreamReport:
         if not begun:
             continue
         match payload:
-            case MessageDelta(text=delta):
-                text += delta
+            case MessageCompleted(text=said, status=MessageStatus.COMPLETED):
+                text += said
             case ToolCall(call_id=call_id, name=tool_name, arguments=arguments):
                 # The report is the final message, the text after the last tool call.
                 text = ""
