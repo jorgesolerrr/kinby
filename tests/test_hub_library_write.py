@@ -227,6 +227,7 @@ def test_a_git_skill_from_before_the_hub_recorded_hashes_counts_as_landed_as_it_
     hub.close()
     with sqlite3.connect(tmp_path / "hub" / "registry.sqlite") as connection:
         connection.execute("ALTER TABLE git_skills DROP COLUMN hash")
+        connection.execute("DROP TABLE alembic_version")
 
     hub = hub_at(tmp_path / "hub")
     client = hub_client(hub)

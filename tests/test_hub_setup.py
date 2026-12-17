@@ -432,6 +432,7 @@ def test_an_instance_created_before_logins_were_tracked_reads_complete(tmp_path)
         hub.close()
         with sqlite3.connect(tmp_path / "hub" / "registry.sqlite") as connection:
             connection.execute("DROP TABLE logins")
+            connection.execute("DROP TABLE alembic_version")
 
         reopened = setup_hub(tmp_path, FakeImages(declared=writer(EDITOR)))
 

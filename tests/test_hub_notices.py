@@ -261,6 +261,7 @@ def test_a_registry_from_before_instance_notices_keeps_its_notifications_and_rai
             FROM notifications;
             DROP TABLE notifications;
             ALTER TABLE notifications_before RENAME TO notifications;
+            DROP TABLE alembic_version;
             """
         )
     images.hub_revision = "b" * 40

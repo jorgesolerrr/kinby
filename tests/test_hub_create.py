@@ -435,6 +435,7 @@ def test_an_instance_created_before_avatars_lists_the_default_one(tmp_path):
                 """
                 ALTER TABLE instances DROP COLUMN avatar_shape;
                 ALTER TABLE instances DROP COLUMN avatar_color;
+                DROP TABLE alembic_version;
                 """
             )
 

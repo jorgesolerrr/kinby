@@ -687,6 +687,7 @@ def test_a_registry_from_before_factories_keeps_its_instances_and_drops_its_pack
                 ALTER TABLE image_artifacts ADD COLUMN package_selection TEXT;
                 ALTER TABLE operations ADD COLUMN selection TEXT;
                 DROP TABLE image_descriptions;
+                DROP TABLE alembic_version;
                 CREATE TABLE package_descriptions (
                     selection TEXT PRIMARY KEY,
                     image_id TEXT NOT NULL,

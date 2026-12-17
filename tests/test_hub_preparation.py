@@ -271,6 +271,7 @@ def test_a_registry_from_before_preparations_keeps_its_operations_and_prepares(t
                 FROM operations WHERE instance_id IS NOT NULL;
                 DROP TABLE operations;
                 ALTER TABLE operations_before RENAME TO operations;
+                DROP TABLE alembic_version;
                 """
             )
 
