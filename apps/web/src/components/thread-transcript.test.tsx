@@ -451,6 +451,35 @@ describe("a thread's panel", () => {
     expect(screen.queryByText("Ada")).toBeNull()
   })
 
+  it("marks a reply that was interrupted or failed before it finished", async () => {
+    const events = thread(
+      ["turn-1", started("Plan the trip")],
+      [
+        "turn-1",
+        { type: "message.completed", message_id: "m1", text: "Day one.", status: "completed" },
+      ],
+      [
+        "turn-1",
+        { type: "message.completed", message_id: "m2", text: "Day two", status: "interrupted" },
+      ],
+      [
+        "turn-1",
+        { type: "message.completed", message_id: "m3", text: "Day three", status: "failed" },
+      ],
+    )
+    const { subscription } = openThread()
+    await act(async () => {
+      subscription().subscribed(events.length)
+      for (const event of events) subscription().deliver(event)
+    })
+
+    expect(screen.getByText("Day one.")).toBeDefined()
+    expect(screen.getByText("Day two")).toBeDefined()
+    expect(screen.getByText("Interrupted before it finished")).toBeDefined()
+    expect(screen.getByText("Day three")).toBeDefined()
+    expect(screen.getByText("Failed before it finished")).toBeDefined()
+  })
+
   describe("a turn that has shown nothing yet", () => {
     it("thinks until its first step", async () => {
       const events = thread(

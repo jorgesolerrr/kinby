@@ -346,7 +346,14 @@ function Transcript({
 function TranscriptEntry({ entry }: { entry: Entry }) {
   switch (entry.kind) {
     case "say":
-      return <p className="whitespace-pre-wrap">{entry.text}</p>
+      return (
+        <p className="whitespace-pre-wrap">
+          {entry.text}
+          {entry.status !== undefined && (
+            <span className="text-muted-foreground"> ({entry.status} before it finished)</span>
+          )}
+        </p>
+      )
     case "tool":
       return (
         <p className="font-mono text-xs text-muted-foreground">

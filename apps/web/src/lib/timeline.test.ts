@@ -1,7 +1,14 @@
 import type { Event, NotificationRaised } from "@kinby/contract"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 
-import { EMPTY_TIMELINE, project, ruleInWords, type Timeline } from "@/lib/timeline"
+import {
+  EMPTY_TIMELINE,
+  project,
+  projectDraft,
+  ruleInWords,
+  type Timeline,
+  withoutDrafts,
+} from "@/lib/timeline"
 
 type Payload = Event["payload"]
 
@@ -694,6 +701,89 @@ describe("a thread's timeline", () => {
         ).toMatchObject({ approval: { settled: "deny" } })
       })
     })
+  })
+})
+
+describe("a thread's messages", () => {
+  const completed = (
+    message_id: string,
+    text: string,
+    status: "completed" | "interrupted" | "failed" = "completed",
+  ): Payload => ({ type: "message.completed", message_id, text, status })
+  /** The event at `sequence` of turn-1 that carries `payload`. */
+  const at = (sequence: number, payload: Payload): Event => ({
+    sequence,
+    thread_id: "t1",
+    turn_id: "turn-1",
+    timestamp: "2026-09-28T10:00:30Z",
+    payload,
+  })
+
+  it("grows a live draft by its Stream updates, then replaces it with its message by id", () => {
+    const drafted = [
+      { message_id: "m1", text: "Looking " },
+      { message_id: "m1", text: "now." },
+    ].reduce(projectDraft, replay(["turn-1", started("Plan the trip")]))
+
+    expect(drafted.sequence).toBe(1)
+    expect(drafted.turns[0]?.steps).toEqual([
+      { kind: "text", text: "Looking now.", messageId: "m1", status: "draft" },
+    ])
+
+    const ended = project(drafted, at(2, completed("m1", "Looking now.")))
+
+    expect(ended.turns[0]?.steps).toEqual([
+      { kind: "text", text: "Looking now.", messageId: "m1", status: "completed" },
+    ])
+  })
+
+  it("keeps the messages around a tool call apart, marks incomplete ones and drops empty ones", () => {
+    const timeline = replay([
+      "turn-1",
+      started("Fix the runtime"),
+      completed("m1", "Let me look."),
+      { type: "tool.call", call_id: "c1", name: "read", arguments: { path: "runtime.py" } },
+      completed("m2", ""),
+      completed("m3", "It is the ca", "interrupted"),
+      completed("m4", "Then", "failed"),
+    ])
+
+    expect(timeline.turns[0]?.steps).toEqual([
+      { kind: "text", text: "Let me look.", messageId: "m1", status: "completed" },
+      { kind: "tool", callId: "c1", name: "read", arguments: { path: "runtime.py" } },
+      { kind: "text", text: "It is the ca", messageId: "m3", status: "interrupted" },
+      { kind: "text", text: "Then", messageId: "m4", status: "failed" },
+    ])
+  })
+
+  it("reads old deltas and new messages in the same thread", () => {
+    const timeline = replay(
+      [
+        "turn-1",
+        started("Fix the runtime"),
+        { type: "message.delta", text: "Fixed " },
+        { type: "message.delta", text: "" },
+        { type: "message.delta", text: "it." },
+        { type: "turn.completed", input_tokens: 1, output_tokens: 1 },
+      ],
+      ["turn-2", started("And the tests?"), completed("m1", "Green.")],
+    )
+
+    expect(timeline.turns.map((turn) => turn.steps)).toEqual([
+      [{ kind: "text", text: "Fixed it." }],
+      [{ kind: "text", text: "Green.", messageId: "m1", status: "completed" }],
+    ])
+  })
+
+  it("drops its drafts, which a new subscription sends whole again", () => {
+    const timeline = projectDraft(
+      replay(["turn-1", started("Fix the runtime"), completed("m1", "Looking.")]),
+      { message_id: "m2", text: "Found" },
+    )
+
+    expect(withoutDrafts(timeline).turns[0]?.steps).toEqual([
+      { kind: "text", text: "Looking.", messageId: "m1", status: "completed" },
+    ])
   })
 })
 

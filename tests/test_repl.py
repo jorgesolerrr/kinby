@@ -3,7 +3,7 @@ import signal
 from io import StringIO
 from pathlib import Path
 from queue import Queue
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import JsonValue
@@ -22,10 +22,13 @@ from kinby.contracts import (
     GateDecider,
     GateOutcome,
     MemoryRecapped,
+    MessageCompleted,
     MessageDelta,
+    MessageStatus,
     ModelCompleted,
     PermissionMode,
     Scope,
+    StreamUpdate,
     ThreadCreateCommand,
     ThreadCreateResult,
     ThreadTurnInterruptCommand,
@@ -1397,5 +1400,188 @@ def test_repl_starts_another_turn_on_an_existing_thread(tmp_path: Path) -> None:
         assert first_out.getvalue() == "> Hi there\n> "
         assert second_out.getvalue() == "> Hi there\n> "
         assert stderr.getvalue() == ""
+
+    asyncio.run(scenario())
+
+
+class MessageRunner:
+    """Answer the first turn in historical deltas, and each later one in messages it drafts."""
+
+    def __init__(self, event_log: EventLog) -> None:
+        self.event_log = event_log
+        self.turn_count = 0
+
+    async def run(self, turn: PreparedTurnRequest, context: TurnContext) -> TurnOutcome:
+        self.turn_count += 1
+        if self.turn_count == 1:
+            await context.emit(MessageDelta(text="Hi"))
+            await context.emit(MessageDelta(text=" there"))
+            return TurnOutcome()
+        drafted = uuid4()
+        await self.event_log.update_draft(
+            turn.thread_id, StreamUpdate(message_id=drafted, text="Look")
+        )
+        await self.event_log.update_draft(
+            turn.thread_id, StreamUpdate(message_id=drafted, text="ing.")
+        )
+        await context.emit(
+            MessageCompleted(message_id=drafted, text="Looking.", status=MessageStatus.COMPLETED)
+        )
+        await context.emit(ToolCall(call_id="call-1", name="weather", arguments={}))
+        await context.emit(ToolResult(call_id="call-1", name="weather", output="18 C", error=False))
+        await context.emit(
+            MessageCompleted(message_id=uuid4(), text="Sunny.", status=MessageStatus.COMPLETED)
+        )
+        await context.emit(
+            MessageCompleted(message_id=uuid4(), text="", status=MessageStatus.COMPLETED)
+        )
+        return TurnOutcome()
+
+    resume = does_not_park
+    restore = cannot_restore
+    routine_mode = no_routines
+
+
+class IncompleteMessageRunner:
+    def __init__(self, event_log: EventLog) -> None:
+        self.event_log = event_log
+
+    async def run(self, turn: PreparedTurnRequest, context: TurnContext) -> TurnOutcome:
+        interrupted = uuid4()
+        await self.event_log.update_draft(
+            turn.thread_id, StreamUpdate(message_id=interrupted, text="Half")
+        )
+        await context.emit(
+            MessageCompleted(
+                message_id=interrupted, text="Half an answer", status=MessageStatus.INTERRUPTED
+            )
+        )
+        await context.emit(
+            MessageCompleted(message_id=uuid4(), text="Gone\n", status=MessageStatus.FAILED)
+        )
+        return TurnOutcome()
+
+    resume = does_not_park
+    restore = cannot_restore
+    routine_mode = no_routines
+
+
+def test_repl_prints_old_deltas_and_each_drafted_message_once(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        event_log = EventLog(tmp_path)
+        dispatcher = build_dispatcher(
+            tmp_path,
+            event_log=event_log,
+            turns=TurnConfig(
+                fixed_turn_preparation, fixed_permission_ceiling, MessageRunner(event_log)
+            ),
+        )
+        client = ContractClient(dispatcher.dispatch, dispatcher.subscribe, set(Scope))
+        created = await client.call(THREAD_CREATE, ThreadCreateCommand())
+        assert isinstance(created, ThreadCreateResult)
+        stdout = StringIO()
+        stderr = StringIO()
+
+        exit_code = await run_repl(
+            client,
+            created.id,
+            feedback=FeedbackPolicy.OFF,
+            stdin=StringIO("Hello\nAgain\n"),
+            stdout=stdout,
+            stderr=stderr,
+        )
+
+        assert exit_code == 0
+        assert stdout.getvalue() == (
+            "> Hi there\n"
+            "> Looking.[tool.call] weather {}\n"
+            "[tool.result] weather (ok): 18 C\n"
+            "Sunny.\n"
+            "> "
+        )
+        assert stderr.getvalue() == ""
+
+    asyncio.run(scenario())
+
+
+def test_repl_marks_an_interrupted_and_a_failed_message(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        event_log = EventLog(tmp_path)
+        dispatcher = build_dispatcher(
+            tmp_path,
+            event_log=event_log,
+            turns=TurnConfig(
+                fixed_turn_preparation, fixed_permission_ceiling, IncompleteMessageRunner(event_log)
+            ),
+        )
+        client = ContractClient(dispatcher.dispatch, dispatcher.subscribe, set(Scope))
+        created = await client.call(THREAD_CREATE, ThreadCreateCommand())
+        assert isinstance(created, ThreadCreateResult)
+        stdout = StringIO()
+
+        exit_code = await run_repl(
+            client,
+            created.id,
+            feedback=FeedbackPolicy.OFF,
+            stdin=StringIO("Hello\n"),
+            stdout=stdout,
+            stderr=StringIO(),
+        )
+
+        assert exit_code == 0
+        assert stdout.getvalue() == (
+            "> Half an answer\n[message interrupted]\nGone\n[message failed]\n\n> "
+        )
+
+    asyncio.run(scenario())
+
+
+def test_repl_prints_no_draft_of_a_turn_another_client_ran_on_the_thread(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        event_log = EventLog(tmp_path)
+        runner = MessageRunner(event_log)
+        runner.turn_count = 1
+        dispatcher = build_dispatcher(
+            tmp_path,
+            event_log=event_log,
+            turns=TurnConfig(fixed_turn_preparation, fixed_permission_ceiling, runner),
+        )
+        client = ContractClient(dispatcher.dispatch, dispatcher.subscribe, set(Scope))
+        created = await client.call(THREAD_CREATE, ThreadCreateCommand())
+        assert isinstance(created, ThreadCreateResult)
+        stdin = BlockingInput()
+        stdout = StringIO()
+        idle = asyncio.create_task(
+            run_repl(
+                client,
+                created.id,
+                feedback=FeedbackPolicy.OFF,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=StringIO(),
+            )
+        )
+
+        async def prompted() -> None:
+            while stdout.getvalue() != "> ":
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(prompted(), timeout=1)
+        other = await run_repl(
+            client,
+            created.id,
+            feedback=FeedbackPolicy.OFF,
+            stdin=StringIO("Hello\n"),
+            stdout=StringIO(),
+            stderr=StringIO(),
+        )
+        stdin.send("Again\n")
+        stdin.send("")
+
+        assert other == 0
+        assert await asyncio.wait_for(idle, timeout=1) == 0
+        assert stdout.getvalue() == (
+            "> Looking.[tool.call] weather {}\n[tool.result] weather (ok): 18 C\nSunny.\n> "
+        )
 
     asyncio.run(scenario())

@@ -1,4 +1,10 @@
-import type { Client, FactoryRunTranscript, JsonValue, StepId } from "@kinby/contract"
+import type {
+  Client,
+  FactoryRunTranscript,
+  JsonValue,
+  MessageStatus,
+  StepId,
+} from "@kinby/contract"
 
 import { mainArgument } from "@/lib/timeline"
 
@@ -6,7 +12,8 @@ type Streamed = { [k: string]: JsonValue }
 
 /** One line of an attempt's transcript, whichever engine made it. */
 export type Entry =
-  | { kind: "say"; text: string }
+  /** What the agent said, and how a kinby message that did not complete ended. */
+  | { kind: "say"; text: string; status?: Exclude<MessageStatus, "completed"> }
   | { kind: "tool"; name: string; text: string }
   | { kind: "command"; text: string; exit: number | null }
   /** An event too large for the hub to hand over, by its size in bytes. */
@@ -47,9 +54,11 @@ export function entries(events: Streamed[]): Entry[] {
     const last = read.at(-1)
     const said = isObject(event.payload) ? kinby(event.payload) : streamed(event)
     const step = isObject(event.step_update) ? event.step_update.step_index : undefined
-    // A kinby turn streams its text in pieces, and agy each step's answer, so a piece joins the
-    // text before it.
-    const piece = isObject(event.payload) || (step !== undefined && step === lastStep)
+    // A kinby turn's historical deltas and agy each step's answer stream in pieces, so a piece
+    // joins the text before it. A kinby message comes whole.
+    const piece =
+      (isObject(event.payload) && event.payload.type === "message.delta") ||
+      (step !== undefined && step === lastStep)
     if (piece && said[0]?.kind === "say" && last?.kind === "say") {
       read[read.length - 1] = { kind: "say", text: last.text + said[0].text }
     } else {
@@ -64,6 +73,17 @@ function kinby(payload: Streamed): Entry[] {
   switch (payload.type) {
     case "message.delta":
       return [{ kind: "say", text: text(payload.text) }]
+    case "message.completed": {
+      if (text(payload.text) === "") return []
+      const status = payload.status
+      return [
+        {
+          kind: "say",
+          text: text(payload.text),
+          ...((status === "interrupted" || status === "failed") && { status }),
+        },
+      ]
+    }
     case "tool.call": {
       const args = isObject(payload.arguments) ? payload.arguments : {}
       return [{ kind: "tool", name: text(payload.name), text: mainArgument(args) ?? "" }]

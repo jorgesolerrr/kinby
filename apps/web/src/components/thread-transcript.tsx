@@ -31,12 +31,14 @@ import {
   type NotificationStep,
   type RememberedFact,
   rememberedFact,
+  type TextStep,
   type ToolStep,
   type TurnBlock,
   type ViewStep,
 } from "@/lib/timeline"
 import {
   BellIcon,
+  CircleAlertIcon,
   FactoryIcon,
   HouseIcon,
   InfoIcon,
@@ -203,7 +205,7 @@ function Turn({
       )}
       {grouped(turn.steps).map((run) =>
         run.kind === "text" ? (
-          <Reply key={run.key} text={run.text} />
+          <Reply key={run.key} text={run.text} status={run.status} />
         ) : run.kind === "notification" ? (
           <RaisedNotification key={run.key} step={run.step} notifications={notifications} />
         ) : run.kind === "view" ? (
@@ -248,7 +250,7 @@ function StartedByIcon({ kind }: { kind: keyof typeof STARTED_BY_ICONS }) {
 }
 
 type Run =
-  | { kind: "text"; key: string; text: string }
+  | { kind: "text"; key: string; text: string; status?: TextStep["status"] }
   | { kind: "notification"; key: string; step: NotificationStep }
   | { kind: "view"; key: string; step: ViewStep }
   | { kind: "compaction"; key: string }
@@ -263,7 +265,8 @@ function grouped(steps: TurnBlock["steps"]): Run[] {
   const runs: Run[] = []
   steps.forEach((step, index) => {
     const last = runs.at(-1)
-    if (step.kind === "text") runs.push({ kind: "text", key: `text-${index}`, text: step.text })
+    if (step.kind === "text")
+      runs.push({ kind: "text", key: `text-${index}`, text: step.text, status: step.status })
     else if (step.kind === "notification")
       runs.push({ kind: "notification", key: `notification-${step.raised}`, step })
     else if (step.kind === "view") runs.push({ kind: "view", key: `view-${index}`, step })
@@ -305,9 +308,23 @@ const replyOptions = {
     "font-reading text-base leading-7 [&_h1]:text-lg [&_:is(h2,h3,h4)]:text-base [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:font-heading [&_:is(h1,h2,h3,h4)]:font-semibold",
 } satisfies StreamdownProps
 
-/** What the instance wrote, as the Markdown it writes in. */
-function Reply({ text }: { text: string }) {
-  return <Streamdown {...replyOptions}>{text}</Streamdown>
+/** What the instance wrote, as the Markdown it writes in, marked when it did not finish. */
+function Reply({ text, status }: { text: string; status?: TextStep["status"] }) {
+  const reply = <Streamdown {...replyOptions}>{text}</Streamdown>
+  if (status !== "interrupted" && status !== "failed") return reply
+  return (
+    <div className="flex flex-col gap-1">
+      {reply}
+      <Marker>
+        <MarkerIcon>
+          <CircleAlertIcon />
+        </MarkerIcon>
+        <MarkerContent>
+          {status === "interrupted" ? "Interrupted" : "Failed"} before it finished
+        </MarkerContent>
+      </Marker>
+    </div>
+  )
 }
 
 /**

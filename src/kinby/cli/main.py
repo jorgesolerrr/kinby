@@ -29,7 +29,7 @@ from kinby.cli.hub_adopt import adopt_on_hub
 from kinby.cli.hub_reads import read_on_hub
 from kinby.cli.hub_update import update_on_hub
 from kinby.cli.reminders import cancel_reminder, create_reminder, show_reminders, update_reminder
-from kinby.cli.repl import render_event, run_repl
+from kinby.cli.repl import TerminalTranscript, run_repl
 from kinby.cli.routines import show_routines
 from kinby.contracts import (
     INSTANCE_SCOPES,
@@ -873,6 +873,7 @@ async def _run_routine_command(
         print(format_error(stream), file=sys.stderr)
         return 1
     status = 0
+    transcript = TerminalTranscript(sys.stdout, sys.stderr)
     try:
         async for event in stream.items:
             if isinstance(event, ErrorEnvelope):
@@ -880,6 +881,7 @@ async def _run_routine_command(
                 status = 1
                 break
             if isinstance(event, StreamUpdate):
+                transcript.show(event)
                 continue
             if isinstance(event.payload, ApprovalRequested):
                 print("Routine parked, waiting for approval.", file=sys.stderr)
@@ -896,7 +898,7 @@ async def _run_routine_command(
                 print(f"Resume with: {command}")
                 status = 1
                 break
-            render_event(event, sys.stdout, sys.stderr)
+            transcript.show(event)
             if isinstance(event.payload, TurnFailed):
                 status = 1
             if is_turn_closing(event.payload):
