@@ -246,6 +246,7 @@ export type ErrorCode =
   | "MCP_SIGN_IN_PENDING"
   | "CONNECTION_LOST"
   | "INTERNAL";
+export type MessageStatus = "completed" | "interrupted" | "failed";
 /**
  * What a tool call went through to reach its tool, when the model did not call the tool
  * itself (ADR 0129).
@@ -4332,6 +4333,7 @@ export interface Event {
     | ModePinned
     | TurnStarted
     | MessageDelta
+    | MessageCompleted
     | ModelCompleted
     | ToolCall
     | ToolGated
@@ -4383,6 +4385,15 @@ export interface TurnStarted {
 export interface MessageDelta {
   text: string;
   type: "message.delta";
+}
+/**
+ * One assistant message with visible text, recorded once when it ends (ADR 0141).
+ */
+export interface MessageCompleted {
+  message_id: string;
+  status: MessageStatus;
+  text: string;
+  type: "message.completed";
 }
 export interface ModelCompleted {
   cache_creation_tokens?: number;

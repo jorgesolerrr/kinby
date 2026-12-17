@@ -244,6 +244,7 @@ class EventType(StrEnum):
     MODE_PINNED = "mode.pinned"
     TURN_STARTED = "turn.started"
     MESSAGE_DELTA = "message.delta"
+    MESSAGE_COMPLETED = "message.completed"
     MODEL_COMPLETED = "model.completed"
     TOOL_CALL = "tool.call"
     TOOL_GATED = "tool.gated"
@@ -390,6 +391,30 @@ class ModePinned(ContractModel):
 
 class MessageDelta(ContractModel):
     type: Literal[EventType.MESSAGE_DELTA] = EventType.MESSAGE_DELTA
+    text: str
+
+
+class MessageStatus(StrEnum):
+    COMPLETED = "completed"
+    INTERRUPTED = "interrupted"
+    FAILED = "failed"
+
+
+class MessageCompleted(ContractModel):
+    """One assistant message with visible text, recorded once when it ends (ADR 0141)."""
+
+    type: Literal[EventType.MESSAGE_COMPLETED] = EventType.MESSAGE_COMPLETED
+    message_id: UUID
+    text: str
+    status: MessageStatus
+
+
+class StreamUpdate(ContractModel):
+    """A live change to the draft of the message *message_id*. It has no sequence number, so it
+    never enters the transcript store or moves a thread's head (ADR 0141)."""
+
+    message_id: UUID
+    #: The text the draft grew by.
     text: str
 
 
@@ -799,6 +824,7 @@ Payload = Annotated[
     ModePinned
     | TurnStarted
     | MessageDelta
+    | MessageCompleted
     | ModelCompleted
     | ToolCall
     | ToolGated

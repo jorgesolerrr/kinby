@@ -2161,6 +2161,7 @@
               "memory.consolidated": "#/$defs/MemoryConsolidated",
               "memory.recalled": "#/$defs/MemoryRecalled",
               "memory.recapped": "#/$defs/MemoryRecapped",
+              "message.completed": "#/$defs/MessageCompleted",
               "message.delta": "#/$defs/MessageDelta",
               "mode.pinned": "#/$defs/ModePinned",
               "model.completed": "#/$defs/ModelCompleted",
@@ -2199,6 +2200,9 @@
             },
             {
               "$ref": "#/$defs/MessageDelta"
+            },
+            {
+              "$ref": "#/$defs/MessageCompleted"
             },
             {
               "$ref": "#/$defs/ModelCompleted"
@@ -7246,6 +7250,35 @@
       "title": "MemoryWriteResult",
       "type": "object"
     },
+    "MessageCompleted": {
+      "additionalProperties": false,
+      "description": "One assistant message with visible text, recorded once when it ends (ADR 0141).",
+      "properties": {
+        "message_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/MessageStatus"
+        },
+        "text": {
+          "type": "string"
+        },
+        "type": {
+          "const": "message.completed",
+          "default": "message.completed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "text",
+        "status",
+        "type"
+      ],
+      "title": "MessageCompleted",
+      "type": "object"
+    },
     "MessageDelta": {
       "additionalProperties": false,
       "properties": {
@@ -7264,6 +7297,15 @@
       ],
       "title": "MessageDelta",
       "type": "object"
+    },
+    "MessageStatus": {
+      "enum": [
+        "completed",
+        "interrupted",
+        "failed"
+      ],
+      "title": "MessageStatus",
+      "type": "string"
     },
     "ModePinned": {
       "additionalProperties": false,

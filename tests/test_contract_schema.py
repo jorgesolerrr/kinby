@@ -499,3 +499,14 @@ def test_the_schema_declares_the_upload_calls_and_the_uploads_a_turn_names() -> 
         definition = _object(definitions[command])
         assert upload_path.items() <= _object(_object(definition["properties"])["uploads"]).items()
         assert "uploads" not in cast(list[str], definition["required"])
+
+
+def test_an_event_can_be_a_completed_message_with_its_id_text_and_status() -> None:
+    definitions = _object(contract_schema()["$defs"])
+    payloads = _object(_object(definitions["Event"])["properties"])["payload"]
+    completed = _object(definitions["MessageCompleted"])
+
+    assert {"$ref": "#/$defs/MessageCompleted"} in cast(list[JsonValue], _object(payloads)["oneOf"])
+    assert {"$ref": "#/$defs/MessageDelta"} in cast(list[JsonValue], _object(payloads)["oneOf"])
+    assert set(cast(list[str], completed["required"])) == {"type", "message_id", "text", "status"}
+    assert _object(definitions["MessageStatus"])["enum"] == ["completed", "interrupted", "failed"]

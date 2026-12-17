@@ -17,6 +17,8 @@ import type {
   ItemFrame,
   Line,
   LineListResult,
+  MessageCompleted,
+  MessageStatus,
   OriginUse,
   PermissionMode,
   PlanLimit,
@@ -111,6 +113,17 @@ test("an event payload narrows to a delegated run on its type", () => {
   }
 
   narrow({ type: "message.delta", text: "" })
+})
+
+test("an event payload narrows to a completed message with its id, text and status", () => {
+  const narrow = (payload: Event["payload"]) => {
+    if (payload.type === "message.completed") {
+      expectTypeOf(payload).toEqualTypeOf<MessageCompleted>()
+    }
+  }
+
+  narrow({ type: "message.completed", message_id: "m-1", text: "Hello", status: "interrupted" })
+  expectTypeOf<MessageStatus>().toEqualTypeOf<"completed" | "interrupted" | "failed">()
 })
 
 test("stats.get splits every bucket and its total by subscription source", () => {
