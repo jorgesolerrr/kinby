@@ -79,9 +79,12 @@ class ContractClient:
         subscription: Subscription[Command, Item],
         items: AsyncGenerator[ContractModel],
     ) -> AsyncGenerator[Item | ErrorEnvelope]:
+        kinds = (subscription.item, ErrorEnvelope)
+        if subscription.update is not None:
+            kinds += (subscription.update,)
         async with aclosing(items):
             async for item in items:
-                if isinstance(item, (subscription.item, ErrorEnvelope)):
+                if isinstance(item, kinds):
                     yield item
                 else:
                     yield UNEXPECTED_RESULT

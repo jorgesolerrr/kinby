@@ -15,6 +15,7 @@ from pydantic_core import core_schema
 from kinby.checkout import checkout_path
 from kinby.contracts.frames import ClientFrame, ServerFrame
 from kinby.contracts.methods import METHODS, SUBSCRIPTIONS
+from kinby.contracts.models import ContractModel
 
 
 class ClientSchema(GenerateJsonSchema):
@@ -55,7 +56,8 @@ def contract_schema() -> dict[str, JsonValue]:
     } | {
         model.__name__: model
         for subscription in SUBSCRIPTIONS
-        for model in (subscription.command, subscription.item)
+        for model in (subscription.command, subscription.item, subscription.update)
+        if model is not None
     }
     references, definitions = ClientSchema(ref_template="#/$defs/{model}").generate_definitions(
         [
@@ -66,6 +68,11 @@ def contract_schema() -> dict[str, JsonValue]:
 
     def reference(name: str) -> JsonSchemaValue:
         return references[name, "validation"]
+
+    def item(model: type[ContractModel], update: type[ContractModel] | None) -> JsonSchemaValue:
+        if update is None:
+            return reference(model.__name__)
+        return {"anyOf": [reference(model.__name__), reference(update.__name__)]}
 
     contract = _closed_object(
         {
@@ -87,7 +94,7 @@ def contract_schema() -> dict[str, JsonValue]:
                     subscription.name: _closed_object(
                         {
                             "command": reference(subscription.command.__name__),
-                            "item": reference(subscription.item.__name__),
+                            "item": item(subscription.item, subscription.update),
                         }
                     )
                     for subscription in SUBSCRIPTIONS

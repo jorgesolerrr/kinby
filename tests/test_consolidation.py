@@ -53,6 +53,7 @@ from kinby.memory import (
 from kinby.memory.facade import new_node_id
 from kinby.memory.graph import NodeNotFound
 from kinby.plugins.routines import load_routine
+from tests.helpers import events_only
 from tests.test_recap import ScriptedRecapModel
 from tests.test_routines import instance_at, no_recap, routine_file, unused_recap
 from tests.test_scheduler import FakeClock, call, runtime
@@ -211,7 +212,7 @@ async def _fire(
         "",
         _STAGE,
     )
-    subscription = (await log.subscribe(thread.id)).items
+    subscription = events_only((await log.subscribe(thread.id)).items)
     events: list[Event] = []
     async with asyncio.timeout(5):
         async for event in subscription:
@@ -1158,7 +1159,7 @@ def test_an_interrupt_during_the_writes_still_covers_the_batch(
         )
         await asyncio.to_thread(WaitingGraphStore.writing.wait)
         await turns.interrupt(ThreadTurnInterruptCommand(thread_id=thread.id))
-        subscription = (await log.subscribe(thread.id)).items
+        subscription = events_only((await log.subscribe(thread.id)).items)
         WaitingGraphStore.release.set()
         async with asyncio.timeout(5):
             while True:

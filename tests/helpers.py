@@ -1,7 +1,7 @@
 import json
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping
-from contextlib import closing
+from contextlib import aclosing, closing
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ from kinby.contracts import (
     PromptVersion,
     RoutineName,
     Scope,
+    StreamUpdate,
     SystemPrompt,
     TreeId,
 )
@@ -138,6 +139,14 @@ async def thread_events(
     stream = await dispatcher.subscribe("thread.subscribe", payload, scopes)
     assert not isinstance(stream, ErrorEnvelope)
     return stream.items
+
+
+async def events_only(items: AsyncGenerator[Event | StreamUpdate]) -> AsyncGenerator[Event]:
+    """A thread subscription's events, past the stream updates between them."""
+    async with aclosing(items):
+        async for item in items:
+            if isinstance(item, Event):
+                yield item
 
 
 def every_event(event_log: EventLog) -> list[Event]:

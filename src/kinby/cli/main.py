@@ -58,6 +58,7 @@ from kinby.contracts import (
     StatsBucketSize,
     StatsGetCommand,
     StatsSummary,
+    StreamUpdate,
     ThreadArchiveCommand,
     ThreadCreateCommand,
     ThreadFilter,
@@ -878,6 +879,8 @@ async def _run_routine_command(
                 print(format_error(event), file=sys.stderr)
                 status = 1
                 break
+            if isinstance(event, StreamUpdate):
+                continue
             if isinstance(event.payload, ApprovalRequested):
                 print("Routine parked, waiting for approval.", file=sys.stderr)
                 command = shlex.join(

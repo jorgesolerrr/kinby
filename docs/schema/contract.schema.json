@@ -11770,6 +11770,25 @@
       "title": "StorageKind",
       "type": "string"
     },
+    "StreamUpdate": {
+      "additionalProperties": false,
+      "description": "A live change to the draft of the message *message_id*. It has no sequence number, so it\nnever enters the transcript store or moves a thread's head (ADR 0141).",
+      "properties": {
+        "message_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "text"
+      ],
+      "title": "StreamUpdate",
+      "type": "object"
+    },
     "SubscribeFrame": {
       "additionalProperties": false,
       "properties": {
@@ -19070,7 +19089,14 @@
               "$ref": "#/$defs/ThreadSubscribeCommand"
             },
             "item": {
-              "$ref": "#/$defs/Event"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Event"
+                },
+                {
+                  "$ref": "#/$defs/StreamUpdate"
+                }
+              ]
             }
           },
           "required": [

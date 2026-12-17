@@ -26,6 +26,7 @@ from kinby.contracts import (
     MessageDelta,
     NodeId,
     Scope,
+    StreamUpdate,
     ThreadApprovalRespondCommand,
     ThreadCreateCommand,
     ThreadSubscribeCommand,
@@ -176,7 +177,7 @@ async def _run_turn(
         async for item in items:
             if isinstance(item, ErrorEnvelope):
                 raise MemoryEvalError(f"Eval turn stream failed: {item.message}")
-            if item.turn_id != accepted.turn_id:
+            if isinstance(item, StreamUpdate) or item.turn_id != accepted.turn_id:
                 continue
             if isinstance(item.payload, MessageDelta):
                 answer.append(item.payload.text)

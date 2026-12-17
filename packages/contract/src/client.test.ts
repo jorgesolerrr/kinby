@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises"
 import { describe, expect, expectTypeOf, it, vi } from "vitest"
 
 import { CALL_LIMIT, CallError, createClient, type Transport } from "./client"
-import type { Event, InstanceListResult, InstanceStatusResult, View } from "./index"
+import type { Event, InstanceListResult, InstanceStatusResult, StreamUpdate, View } from "./index"
 import { type FakeHub, fakeClock, fakeHub, limitedHub } from "./testing"
 
 const ORIGIN = "https://hub.example"
@@ -33,6 +33,13 @@ function event(sequence: number): Event {
 }
 
 const item = (sequence: number) => ({ type: "item", id: "1", item: event(sequence) })
+
+const draft = (message_id: string, text: string): StreamUpdate => ({ message_id, text })
+const update = (message_id: string, text: string) => ({
+  type: "item",
+  id: "1",
+  item: draft(message_id, text),
+})
 
 async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
   const collected: T[] = []
@@ -280,7 +287,7 @@ describe("client", () => {
     const { client } = await connected()
 
     expectTypeOf(client.subscribe("thread.subscribe", { thread_id: "t" })).toExtend<
-      AsyncIterable<Event>
+      AsyncIterable<Event | StreamUpdate>
     >()
     // @ts-expect-error thread.subscribe names the thread it follows
     expectTypeOf(client.subscribe("thread.subscribe", {})).toBeObject()
@@ -321,6 +328,39 @@ describe("client", () => {
       },
     ])
     expect(await collect(events)).toEqual([event(1), event(2), event(3)])
+  })
+
+  it("goes on with a draft after a reconnect without repeating it or moving the cursor", async () => {
+    const { client, hub, socket, clock } = await connected()
+
+    const events = client.subscribe("thread.subscribe", { thread_id: "t" })
+    socket.receive({ type: "subscribed", id: "1", head_sequence: 1 })
+    socket.receive(item(1))
+    socket.receive(update("m", "Hel"))
+    socket.drop()
+    await clock.advance(16_000)
+    const reopened = lastSocket(hub)
+    reopened.receive({ type: "subscribed", id: "1", head_sequence: 1 })
+    reopened.receive(update("m", "Hello"))
+    reopened.receive(update("n", "Next"))
+    reopened.receive(update("m", "!"))
+    reopened.receive({ type: "end", id: "1" })
+
+    expect(reopened.sent).toEqual([
+      {
+        type: "subscribe",
+        id: "1",
+        method: "thread.subscribe",
+        params: { thread_id: "t", after_sequence: 1 },
+      },
+    ])
+    expect(await collect(events)).toEqual([
+      event(1),
+      draft("m", "Hel"),
+      draft("m", "lo"),
+      draft("n", "Next"),
+      draft("m", "!"),
+    ])
   })
 
   it("delivers every snapshot, which has no sequence, and resubscribes for the current one", async () => {
