@@ -2,11 +2,61 @@
 
 Glossary of the ubiquitous language. Terms only — no implementation detail.
 
+## Retiring terms
+
+kinby is becoming a software factory ([ADR 0142](docs/adr/0142-kinby-is-a-software-factory-and-the-teammate-goes.md)). The terms here name parts of the teammate. Each stays defined under Terms while its code exists, and its entry is deleted with that code. Build nothing new on them.
+
+- **The teammate**: instance, home instance, persona name, avatar, onboarding, profile, manifest, serve mode, adoption.
+- **Conversation**: thread, session, turn, wake, compaction, upload, reminder, reply to a turn.
+- **Routines**: routine, routine run, routine grant, armed routine, routine notice, code step.
+- **The kinby engine**: gate, permission mode, denylist, tool, tool search, code mode, instance tool, authored tool, hub tool.
+- **Views and the browser**: view, screen, browser service, browser profile, vault, takeover.
+- **Dreaming**: reflection, proposal, learning review, repeated mistake, ignored lesson.
+
+A **line**'s owner retires too: a line will belong to its **hub**. A term that is not listed but only makes sense with one of these goes with it.
+
+## Planned terms
+
+Settled names for parts the roadmap adds. Each moves to Terms when its code lands.
+
+### Machine
+
+A computer that runs one **hub**, with its own **workbenches**, **lines** and **factory runs**. It keeps working while the user's other machines are off.
+_Avoid_: node, worker, environment, server (it may be a laptop)
+
+### Pairing code
+
+The one-time code a new **machine** shows and the user enters in the app, which lets the app reach that machine's **hub**.
+
+### Sync repository
+
+The private git repository, owned by the user, through which their **machines** share memory and **factories**. Memory syncs by itself. A change to a factory waits on each machine until the user accepts it. Secrets and **factory runs** are never in it.
+_Avoid_: memory home, backup, remote
+
+### Consolidating hub
+
+The one **hub** among the user's **machines** that runs **consolidation** and **prunes**. Every other hub only adds **episodes**, and leaves **tombstones** when the user forgets.
+_Avoid_: primary, leader, memory home
+
+### Memory report
+
+What the user can export about how memory was used: which **factory runs** recalled something, and their send-backs and tokens. It is computed without a model and sent nowhere unless the user shares it.
+
+### Ticket
+
+A request for a change, written in a tracker or typed into the app. In a **factory** that implements tickets, it is the **work item**.
+_Avoid_: task, story
+
+### Ticket source
+
+Where a **line** gets its **tickets**. It lists the ones that are ready, reads one, reports back on it, and may accept **deliveries**. The user picks it when setting up the line, so a **factory** works with any of them. It is separate from where the code and its pull requests live.
+_Avoid_: tracker (that is the outside product), integration, connector
+
 ## Terms
 
 ### kinby
 
-The project's name: an open-source, self-hosted personal AI teammate. An invented word — *kin* + *by*, kin at your side. Always lowercase; the same single word names the GitHub repo, the PyPI package, the Python import, and the CLI command. Refers to the *software project*, never to an individual running instance's persona.
+The project's name: an open-source, self-hosted software factory. An invented word — *kin* + *by*, kin at your side. Always lowercase; the same single word names the GitHub repo, the PyPI package, the Python import, and the CLI command. Refers to the *software project*, never to an individual running instance's persona.
 
 ### Persona name
 

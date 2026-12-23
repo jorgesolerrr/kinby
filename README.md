@@ -1,23 +1,25 @@
 # kinby
 
-**An open-source, self-hosted personal AI teammate.**
+**An open-source, self-hosted software factory.** Your coding agents run fixed steps on your own machines, and learn from every run.
 
-*kinby* (an invented word — *kin* + *by*: kin at your side) is a personal AI agent you run on your own hardware. Not a chatbot you visit, but a teammate that remembers, acts on your behalf, and shows up proactively — in the spirit of Lindy, but open, single-user, and yours.
+A factory takes a ticket, has a coding agent implement it, runs your checks, opens a pull request and answers its reviews. Code decides which step comes next and what happens when one fails. The agent only does the work inside a step.
 
-## Thesis
+> **kinby is changing direction.** It began as a personal AI teammate, and `main` still holds that code. We are cutting it down to the factory described here. The [roadmap](docs/ROADMAP.md) lists what is left, and [ADR 0142](docs/adr/0142-kinby-is-a-software-factory-and-the-teammate-goes.md) explains why. The tag `teammate-final` keeps the last teammate version.
 
-- **Graph-based memory.** Long-term memory is a knowledge graph, not a pile of chat logs. The first graph feed stores user-readable markdown nodes. kinby adds a database-backed feed only when memory evals justify it, while the profile remains the always-present file feed for preferences and standing instructions.
-- **Routines as a first-class primitive.** Proactive behavior is built from routines — trigger (cron or event) + prompt + destination — with per-routine autonomy settings and an approval-first default. The ambition: an agent that notices your patterns and proposes routines itself.
-- **Web-first interface.** A self-hosted web chat is the primary surface (and the test bed); messaging channels come later.
-- **Self-hosted by design.** Single user, reference deployment is Docker Compose on any always-on box. Your agent, your data, your keys.
+## What it is
+
+- **Your agents, your sign-in.** A step runs Claude Code, Codex or Antigravity through the vendor's own CLI, on the account you already have.
+- **Your machines.** Agents work in Docker containers on hardware you run. Using several machines together is on the roadmap.
+- **Memory.** Each run leaves a short record of what it learned, and later runs on the same repository can search it. Memory is markdown files you can read.
+- **For one person.** kinby has no teams or shared accounts. Pull requests, reviews and checks work with GitHub only.
+
+The name is an invented word, *kin* + *by*: kin at your side.
 
 ## Status
 
-The package scaffold is in place. Clone the repo, run `uv sync`, then `uv run kinby --version`.
+There is no release yet. Clone the repo, run `uv sync`, then `uv run kinby --version`. [`CONTEXT.md`](CONTEXT.md) defines the project's terms.
 
-- [`CONTEXT.md`](CONTEXT.md) — the project's ubiquitous language.
-
-Instance init, manifest parsing, discovery, and the agent loop are in place.
+The rest of this page describes the hub as it is on `main` today, instances included.
 
 The single-user hub can now prepare, start, and inspect instances through the typed contract. Run its Docker-backed process with an explicit state directory and source checkout:
 

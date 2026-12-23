@@ -1,6 +1,8 @@
 # kinby
 
-An open-source, self-hosted personal AI teammate. *kinby*  is a teammate that remembers, acts on your behalf, and shows up proactively. Open, single-user.
+An open-source, self-hosted software factory. Coding agents run fixed steps on the user's own machines, and learn from every run. Single-user.
+
+kinby began as a personal AI teammate, and that code is being removed (ADR 0142). `docs/ROADMAP.md` has the order. Build nothing new on a term `CONTEXT.md` lists as retiring.
 
 Thesis and status live in `README.md`. Vocabulary lives in `CONTEXT.md`, the project's ubiquitous language. Name things with its terms. When a new concept needs a name, add it there first.
 
