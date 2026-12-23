@@ -2,7 +2,7 @@ import type { InstanceClient } from "@kinby/contract"
 
 import { reason } from "@/lib/operation"
 import { threadList } from "@/lib/thread-list"
-import { EMPTY_TIMELINE, project, type Timeline } from "@/lib/timeline"
+import { EMPTY_TIMELINE, project, projectDraft, type Timeline, withoutDrafts } from "@/lib/timeline"
 
 type Follower = Pick<InstanceClient, "subscribe" | "call">
 
@@ -63,7 +63,7 @@ function createThreadStore(client: Follower, threadId: string): ThreadStore {
       let following = true
       let head: number | undefined
       const reached = (timeline: Timeline) => head !== undefined && timeline.sequence >= head
-      show({ timeline: view.timeline, replayed: false })
+      show({ timeline: withoutDrafts(view.timeline), replayed: false })
 
       void subscription.head.then((sequence) => {
         head = sequence
@@ -73,8 +73,10 @@ function createThreadStore(client: Follower, threadId: string): ThreadStore {
         try {
           for await (const event of subscription) {
             if (!following) return
-            // The timeline shows no live draft yet: the turn writer still streams deltas.
-            if (!("sequence" in event)) continue
+            if (!("sequence" in event)) {
+              show({ ...view, timeline: projectDraft(view.timeline, event) })
+              continue
+            }
             // The list, not the event, holds the title the thread kept: a rename wins over the model.
             if (event.payload.type === "thread.titled") {
               threadList(client, "sidebar")

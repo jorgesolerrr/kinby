@@ -41,6 +41,36 @@ describe("a thread's panel", () => {
     expect(subscription().params).toEqual({ thread_id: "t1", after_sequence: 2 })
   })
 
+  it("shows a draft once when the thread is reopened midway, then the message that replaces it", async () => {
+    const [turnStarted, messageCompleted] = thread(
+      ["turn-1", started("Plan the trip")],
+      [
+        "turn-1",
+        { type: "message.completed", message_id: "m1", text: "Looking now.", status: "completed" },
+      ],
+    ) as [Event, Event]
+    const { client, subscription, unmount } = openThread()
+    await act(async () => {
+      subscription().subscribed(1)
+      subscription().deliver(turnStarted)
+      subscription().deliver({ message_id: "m1", text: "Looking" })
+    })
+    expect(screen.getByText("Looking")).toBeDefined()
+
+    unmount()
+    openThread({}, client)
+    expect(subscription().params).toEqual({ thread_id: "t1", after_sequence: 1 })
+    // A new subscription's first update for a message carries the whole draft.
+    await act(async () => {
+      subscription().subscribed(1)
+      subscription().deliver({ message_id: "m1", text: "Looking now" })
+    })
+    expect(screen.getByText("Looking now")).toBeDefined()
+
+    await act(async () => subscription().deliver(messageCompleted))
+    expect(screen.getByText("Looking now.")).toBeDefined()
+  })
+
   it("says why a thread it cannot follow did not load", async () => {
     const { subscription } = openThread()
 

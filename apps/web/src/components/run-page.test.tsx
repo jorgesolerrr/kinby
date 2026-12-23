@@ -120,6 +120,31 @@ describe("a run's page", () => {
     expect(ran.getByText("/run/board.tsx")).toBeDefined()
   })
 
+  it("marks what a kinby attempt said that was interrupted before it finished", async () => {
+    const said = (message_id: string, text: string, status: string) => ({
+      payload: { type: "message.completed", message_id, text, status },
+    })
+    openRun("r-stopped", {
+      "factory.run.transcript": ({ attempt }) => ({
+        events:
+          attempt === 1
+            ? [
+                said("m1", "Reading the ticket.", "completed"),
+                said("m2", "Then the", "interrupted"),
+              ]
+            : [],
+        cursor: null,
+      }),
+    })
+
+    const implement = within(await screen.findByRole("region", { name: "implement" }))
+    const ran = within(implement.getAllByRole("article")[0] as HTMLElement)
+    expect(await ran.findByText("Reading the ticket.")).toBeDefined()
+    expect(ran.getByText("Then the", { exact: false }).textContent).toBe(
+      "Then the (interrupted before it finished)",
+    )
+  })
+
   it("names the models a coding client reported for an attempt that ran on its default", async () => {
     const stopped = detail("r-stopped")
     const delegated_run = {

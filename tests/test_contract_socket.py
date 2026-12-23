@@ -22,6 +22,7 @@ from kinby.cli.contract_socket import (
     contract_client,
     protected_contract_url,
 )
+from kinby.cli.repl import run_repl
 from kinby.contracts import (
     THREAD_CREATE,
     THREAD_LIST,
@@ -52,9 +53,17 @@ from kinby.contracts import (
     UploadPutResult,
 )
 from kinby.core.contract_server import ContractServer
-from kinby.core.dispatcher import Dispatcher, build_dispatcher
+from kinby.core.dispatcher import Dispatcher, TurnConfig, build_dispatcher
 from kinby.core.events import EventLog
-from kinby.instance import Serve
+from kinby.core.turns import PreparedTurnRequest, TurnContext, TurnOutcome
+from kinby.instance import FeedbackPolicy, Serve
+from tests.helpers import (
+    cannot_restore,
+    does_not_park,
+    fixed_permission_ceiling,
+    fixed_turn_preparation,
+    no_routines,
+)
 from tests.test_contract_server import (
     COMPLETED,
     STARTED,
@@ -64,6 +73,7 @@ from tests.test_contract_server import (
     served,
     store_history,
 )
+from tests.test_repl import BlockingInput
 from tests.test_routines import instance_at
 
 
@@ -477,3 +487,92 @@ def test_the_repl_refuses_a_plaintext_remote_url(
 
     assert exit_code == 1
     assert "plaintext" in capsys.readouterr().err
+
+
+class DroppedSocketRunner:
+    """Draft "Hel", "lo" once the socket has dropped, then "!" and the message once it is back."""
+
+    def __init__(self, event_log: EventLog) -> None:
+        self.event_log = event_log
+        self.dropped = asyncio.Event()
+        self.drafted_while_down = asyncio.Event()
+        self.back = asyncio.Event()
+
+    async def run(self, turn: PreparedTurnRequest, context: TurnContext) -> TurnOutcome:
+        message_id = uuid4()
+
+        async def draft(text: str) -> None:
+            await self.event_log.update_draft(
+                turn.thread_id, StreamUpdate(message_id=message_id, text=text)
+            )
+
+        await draft("Hel")
+        await self.dropped.wait()
+        await draft("lo")
+        self.drafted_while_down.set()
+        await self.back.wait()
+        await draft("!")
+        await context.emit(
+            MessageCompleted(message_id=message_id, text="Hello!", status=MessageStatus.COMPLETED)
+        )
+        return TurnOutcome()
+
+    resume = does_not_park
+    restore = cannot_restore
+    routine_mode = no_routines
+
+
+def test_a_repl_back_from_a_dropped_socket_prints_the_draft_once_then_the_rest(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        event_log = EventLog(tmp_path)
+        runner = DroppedSocketRunner(event_log)
+        server = RestartableServer(
+            build_dispatcher(
+                tmp_path,
+                event_log=event_log,
+                turns=TurnConfig(fixed_turn_preparation, fixed_permission_ceiling, runner),
+            )
+        )
+        await server.start()
+        stdin = BlockingInput("Hello\n")
+        stdout = StringIO()
+        stderr = StringIO()
+        try:
+            async with contract_client(url(server.address), TOKEN) as client:
+                created = await client.call(THREAD_CREATE, ThreadCreateCommand())
+                assert isinstance(created, ThreadCreateResult)
+                repl = asyncio.create_task(
+                    run_repl(
+                        client,
+                        created.id,
+                        feedback=FeedbackPolicy.OFF,
+                        stdin=stdin,
+                        stdout=stdout,
+                        stderr=stderr,
+                    )
+                )
+
+                async def printed(text: str) -> None:
+                    while not stdout.getvalue().endswith(text):
+                        await asyncio.sleep(0.01)
+
+                await asyncio.wait_for(printed("> Hel"), timeout=5)
+                await server.stop()
+                runner.dropped.set()
+                await asyncio.wait_for(runner.drafted_while_down.wait(), timeout=5)
+                await server.start()
+                await asyncio.wait_for(printed("> Hello"), timeout=30)
+                runner.back.set()
+                await asyncio.wait_for(printed("\n> "), timeout=5)
+                stdin.send("")
+                exit_code = await asyncio.wait_for(repl, timeout=5)
+        finally:
+            await server.stop()
+
+        assert exit_code == 0
+        assert stdout.getvalue() == "> Hello!\n> "
+        assert stderr.getvalue() == ""
+
+    asyncio.run(scenario())
