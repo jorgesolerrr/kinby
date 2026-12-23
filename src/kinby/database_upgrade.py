@@ -6,7 +6,7 @@ same database wait and then find it current.
 
 import logging
 import sqlite3
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import cast
@@ -41,9 +41,9 @@ def backup_path(database: Path) -> Path:
 def upgrade_database(database: Path, revisions: Path) -> None:
     """Apply every revision in *revisions* that *database* lacks, all or none.
 
-    An empty database runs the whole history. One without a revision is adopted when each of its
-    tables matches the base revision's, and then runs the whole history too, so the base revision
-    makes only what is missing. An existing database is backed up first.
+    An empty database runs the whole history. One without a revision is adopted when the base
+    revision would turn its tables into a fresh install's, and then runs the whole history too, so
+    the base revision makes only what is missing. An existing database is backed up first.
     """
     script = ScriptDirectory(str(revisions), version_locations=[str(revisions)])
     engine = create_engine(
@@ -73,9 +73,8 @@ def _upgrade(connection: Connection, database: Path, script: ScriptDirectory) ->
     if current == (head,):
         return
     if not current:
-        layout = _layout(connection)
-        if layout:
-            _check_unversioned(layout, database, script)
+        if _layout(connection):
+            _check_unversioned(connection, database, script)
             _back_up(database)
     else:
         _check_known(current, database, script)
@@ -92,22 +91,47 @@ def _check_known(current: tuple[str, ...], database: Path, script: ScriptDirecto
         )
 
 
-def _check_unversioned(layout: Layout, database: Path, script: ScriptDirectory) -> None:
-    base = _base_layout(script)
-    for table, columns in layout.items():
-        if base.get(table) != columns:
+def _check_unversioned(connection: Connection, database: Path, script: ScriptDirectory) -> None:
+    """Adopt *database* only when the base revision, run on an empty copy of its schema, leaves
+    each table with the columns a fresh install has.
+
+    Column order is not compared: an upgrade appends the columns it adds. A base revision may name
+    ``nullable_columns``, which an older layout holds without NOT NULL and keeps that way.
+    """
+    schema = connection.exec_driver_sql(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' "
+        "ORDER BY type != 'table', rowid"
+    ).scalars()
+    upgraded = _base_layout(script, database, list(schema))
+    base = _base_layout(script, database)
+    revision = script.get_revision(_base(script))
+    assert revision is not None
+    nullable: Mapping[str, Collection[str]] = getattr(revision.module, "nullable_columns", {})
+    for table in sorted(upgraded.keys() | base.keys()):
+        lax = nullable.get(table, ())
+        if _columns(upgraded.get(table, []), lax) != _columns(base.get(table, []), lax):
             raise DatabaseUpgradeError(
                 f"{database.name} has no revision and its table {table} is not one kinby "
                 "made, so it was left untouched."
             )
 
 
-def _base_layout(script: ScriptDirectory) -> Layout:
-    """The tables a fresh install of the base revision makes."""
+def _columns(columns: list[tuple[object, ...]], nullable: Collection[str]) -> set[object]:
+    """Each column's name, type, NOT NULL, default and primary key position."""
+    return {
+        (name, kind, not_null and name not in nullable, default, key)
+        for _, name, kind, not_null, default, key in columns
+    }
+
+
+def _base_layout(script: ScriptDirectory, database: Path, schema: Sequence[str] = ()) -> Layout:
+    """The tables the base revision leaves when run on an empty database made by *schema*."""
     engine = create_engine("sqlite://", isolation_level="AUTOCOMMIT")
     try:
         with engine.connect() as connection:
-            _apply(connection, Path(":memory:"), script, target=_base(script))
+            for statement in schema:
+                connection.exec_driver_sql(statement)
+            _apply(connection, database, script, target=_base(script))
             return _layout(connection)
     finally:
         engine.dispose()
