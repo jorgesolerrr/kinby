@@ -31,6 +31,7 @@ from kinby.contracts import (
     InstanceProbeCommand,
     InstanceProbeResult,
     Stream,
+    StreamUpdate,
     ThreadListCommand,
     ThreadListResult,
     ThreadSubscribeCommand,
@@ -93,7 +94,7 @@ def _serve_threads(dispatcher: Dispatcher, state: Path) -> None:
         with log.reader() as reader:
             return thread_list(store.threads(), reader, SHIPPED_POLICY, command)
 
-    async def subscribe(command: ThreadSubscribeCommand) -> Stream[Event]:
+    async def subscribe(command: ThreadSubscribeCommand) -> Stream[Event | StreamUpdate]:
         return await log.subscribe(command.thread_id, command.after_sequence)
 
     dispatcher.register(THREAD_LIST, list_threads)

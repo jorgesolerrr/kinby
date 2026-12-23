@@ -35,8 +35,11 @@ from kinby.contracts import (
     ErrorEnvelope,
     Event,
     EventType,
+    MessageCompleted,
     MessageDelta,
+    MessageStatus,
     Scope,
+    StreamUpdate,
     ThreadCreateCommand,
     ThreadCreateResult,
     ThreadListCommand,
@@ -49,7 +52,8 @@ from kinby.contracts import (
     UploadPutResult,
 )
 from kinby.core.contract_server import ContractServer
-from kinby.core.dispatcher import Dispatcher
+from kinby.core.dispatcher import Dispatcher, build_dispatcher
+from kinby.core.events import EventLog
 from kinby.instance import Serve
 from tests.test_contract_server import (
     COMPLETED,
@@ -144,12 +148,12 @@ def test_a_subscription_replays_to_its_head_sequence_then_streams_live(tmp_path:
     asyncio.run(scenario())
 
 
-def _sequence(item: Event | ErrorEnvelope) -> int:
+def _sequence(item: Event | StreamUpdate | ErrorEnvelope) -> int:
     assert isinstance(item, Event)
     return item.sequence
 
 
-def _type(item: Event | ErrorEnvelope) -> EventType:
+def _type(item: Event | StreamUpdate | ErrorEnvelope) -> EventType:
     assert isinstance(item, Event)
     return item.type
 
@@ -232,6 +236,58 @@ def test_a_subscription_resumes_after_a_dropped_socket(tmp_path: Path) -> None:
 
         assert [_sequence(item) for item in replayed] == [1, 2, 3]
         assert [_sequence(item) for item in resumed] == [4, 5, 6]
+
+    asyncio.run(scenario())
+
+
+def test_a_subscription_back_from_a_dropped_socket_goes_on_with_the_draft_without_repeating_it(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        thread_id, turn_id, message_id = uuid4(), uuid4(), uuid4()
+        event_log = EventLog(tmp_path)
+        started = await event_log.append(thread_id, turn_id, STARTED)
+        server = RestartableServer(build_dispatcher(tmp_path, event_log=event_log))
+        await server.start()
+        try:
+            async with contract_client(url(server.address), TOKEN) as client:
+                stream = await client.subscribe(
+                    THREAD_SUBSCRIBE, ThreadSubscribeCommand(thread_id=thread_id)
+                )
+                assert not isinstance(stream, ErrorEnvelope)
+                replayed = await anext(stream.items)
+                await event_log.update_draft(
+                    thread_id, StreamUpdate(message_id=message_id, text="Hel")
+                )
+                before = await anext(stream.items)
+                await server.stop()
+                await event_log.update_draft(
+                    thread_id, StreamUpdate(message_id=message_id, text="lo")
+                )
+                await server.start()
+                resumed = await asyncio.wait_for(anext(stream.items), timeout=30)
+                await event_log.update_draft(
+                    thread_id, StreamUpdate(message_id=message_id, text="!")
+                )
+                completed = await event_log.append(
+                    thread_id,
+                    turn_id,
+                    MessageCompleted(
+                        message_id=message_id, text="Hello!", status=MessageStatus.COMPLETED
+                    ),
+                )
+                after = [await asyncio.wait_for(anext(stream.items), timeout=5) for _ in range(2)]
+                await stream.aclose()
+        finally:
+            await server.stop()
+
+        assert replayed == started
+        assert [before, resumed, *after] == [
+            StreamUpdate(message_id=message_id, text="Hel"),
+            StreamUpdate(message_id=message_id, text="lo"),
+            StreamUpdate(message_id=message_id, text="!"),
+            completed,
+        ]
 
     asyncio.run(scenario())
 

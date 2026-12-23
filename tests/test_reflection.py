@@ -39,7 +39,7 @@ from kinby.instance import Instance, init_instance, load_instance
 from kinby.instance.init import DEFAULT_REFLECTION_LENS
 from kinby.memory import Fact, GraphStore, RecapWriter
 from kinby.plugins.routines import load_routine
-from tests.helpers import every_event
+from tests.helpers import events_only, every_event
 from tests.test_consolidation import (
     ConsolidatingModel,
     consolidated,
@@ -157,7 +157,7 @@ async def wake_reflection(turns: Turns, store: ThreadStore) -> UUID:
 
 
 async def until(log: EventLog, thread_id: UUID, stop: Callable[[Event], bool]) -> list[Event]:
-    subscription = (await log.subscribe(thread_id)).items
+    subscription = events_only((await log.subscribe(thread_id)).items)
     events: list[Event] = []
     # A deadline, not a wait: a turn alone closes in a second, but on a runner busy with the
     # whole suite it has taken over five.

@@ -96,6 +96,7 @@ from kinby.contracts import (
     StatsGetCommand,
     StatsGetResult,
     Stream,
+    StreamUpdate,
     ThreadArchiveCommand,
     ThreadCompactCommand,
     ThreadContextGetCommand,
@@ -400,7 +401,9 @@ def build_dispatcher(
                 turn_settings.recap.schedule_run_stop(command.run_id, command.generation)
         return accepted(recorded)
 
-    async def subscribe_to_thread(command: ThreadSubscribeCommand) -> Stream[Event]:
+    async def subscribe_to_thread(
+        command: ThreadSubscribeCommand,
+    ) -> Stream[Event | StreamUpdate]:
         return await event_log.subscribe(command.thread_id, command.after_sequence)
 
     config = (

@@ -239,6 +239,7 @@ from kinby.contracts.models import (
     StatsSummaryResult,
     StepResult,
     StepRunCommand,
+    StreamUpdate,
     TakeoverFrame,
     ThreadApprovalRespondCommand,
     ThreadArchiveCommand,
@@ -346,6 +347,9 @@ class Subscription[Command: ContractModel, Item: ContractModel]:
     scope: Scope
     command: type[Command]
     item: type[Item]
+    #: What it carries between its numbered items without moving the subscriber's cursor, such as
+    #: a draft's stream updates (ADR 0141).
+    update: type[Item] | None = None
 
 
 THREAD_CREATE = Method(
@@ -438,7 +442,7 @@ UPLOAD_GET = Method("upload.get", Scope.THREAD_READ, UploadGetCommand, UploadGet
 USAGE_GET = Method("usage.get", Scope.INSTANCE_READ, UsageGetCommand, UsageGetResult)
 STATS_GET = Method("stats.get", Scope.INSTANCE_READ, StatsGetCommand, StatsGetResult)
 THREAD_SUBSCRIBE = Subscription(
-    "thread.subscribe", Scope.THREAD_READ, ThreadSubscribeCommand, Event
+    "thread.subscribe", Scope.THREAD_READ, ThreadSubscribeCommand, Event, StreamUpdate
 )
 
 INSTANCE_PROBE = Method(
@@ -1188,3 +1192,9 @@ RELAYED_READS = frozenset(
 RESULT_MODELS: Mapping[str, type[ContractModel]] = {
     method.name: method.result for method in METHODS
 } | {subscription.name: subscription.item for subscription in SUBSCRIPTIONS}
+#: What a subscription's updates arrive as, by wire name, for the subscriptions that carry them.
+UPDATE_MODELS: Mapping[str, type[ContractModel]] = {
+    subscription.name: subscription.update
+    for subscription in SUBSCRIPTIONS
+    if subscription.update is not None
+}

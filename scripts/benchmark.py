@@ -38,6 +38,7 @@ from kinby.contracts import (
     MessageDelta,
     ModelCompleted,
     Payload,
+    StreamUpdate,
     ThreadCreateCommand,
     ThreadSubscribeCommand,
     ThreadTurnStartCommand,
@@ -206,6 +207,8 @@ async def _recapped(client: ContractClient, thread_id: UUID, turn_id: UUID, afte
         async for event in stream.items:
             if isinstance(event, ErrorEnvelope):
                 raise RuntimeError(event.message)
+            if isinstance(event, StreamUpdate):
+                continue
             if event.turn_id == turn_id and isinstance(event.payload, MemoryRecapped):
                 return
             if isinstance(event.payload, TurnFailed | Warning):

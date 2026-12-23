@@ -67,7 +67,7 @@ from kinby.plugins import intake
 from kinby.plugins.browser import BrowserService
 from kinby.plugins.hub import HUB_SCOPES_VARIABLE, HUB_URL_VARIABLE
 from kinby.plugins.routines import SharedCodeStep, SignalAuth, load_routines
-from tests.helpers import FakeSnapshotStore, every_event, turn_config_stub
+from tests.helpers import FakeSnapshotStore, events_only, every_event, turn_config_stub
 
 
 def instance_at(path: Path) -> Instance:
@@ -468,7 +468,7 @@ async def fire(
         "Read the news.",
         RoutineOrigin(name=RoutineName("news"), trigger=trigger),
     )
-    subscription = (await log.subscribe(thread.id)).items
+    subscription = events_only((await log.subscribe(thread.id)).items)
     events: list[Event] = []
     async with asyncio.timeout(seconds):
         async for event in subscription:
@@ -1314,7 +1314,7 @@ def fetch() -> str:
         await turns.wake(
             thread.id, "", RoutineOrigin(name=RoutineName("news"), trigger=RoutineTrigger.SCHEDULED)
         )
-        subscription = (await log.subscribe(thread.id)).items
+        subscription = events_only((await log.subscribe(thread.id)).items)
         async with asyncio.timeout(5):
             while True:
                 event = await anext(subscription)
@@ -1343,7 +1343,9 @@ def fetch() -> str:
                 decision=ApprovalDecision.APPROVE,
             )
         )
-        subscription = (await log.subscribe(thread.id, after_sequence=event.sequence)).items
+        subscription = events_only(
+            (await log.subscribe(thread.id, after_sequence=event.sequence)).items
+        )
         async with asyncio.timeout(5):
             while True:
                 event = await anext(subscription)

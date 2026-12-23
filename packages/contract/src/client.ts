@@ -11,6 +11,7 @@ import type {
   ErrorEnvelope,
   ErrorFrame,
   ResultFrame,
+  StreamUpdate,
   SubscribedFrame,
 } from "./contract"
 
@@ -329,13 +330,20 @@ function connect(
       }
       const items = itemQueue<Item<typeof method>>(stop)
       // A resubscribe after a reconnect is subscribed again, and only the first head counts.
-      let subscribed = (_headSequence: number) => {}
-      const head = new Promise<number>((resolve) => (subscribed = resolve))
+      let settleHead = (_headSequence: number) => {}
+      const head = new Promise<number>((resolve) => (settleHead = resolve))
+      // How much of each draft it delivered, and where each goes on from since the last
+      // resubscribe, whose first update for it carries the whole draft again (ADR 0141).
+      const drafted = new Map<string, number>()
+      let resumedAt = new Map<string, number>()
       const subscription: OpenSubscription = {
         method,
         params,
         lastSequence: undefined,
-        subscribed,
+        subscribed(headSequence) {
+          resumedAt = new Map(drafted)
+          settleHead(headSequence)
+        },
         deliver(sequence, item) {
           if (sequence !== undefined) {
             // A resubscribe can replay what was already delivered.
@@ -343,6 +351,12 @@ function connect(
               return
             }
             subscription.lastSequence = sequence
+          } else if (isStreamUpdate(item)) {
+            const text = item.text.slice(resumedAt.get(item.message_id) ?? 0)
+            resumedAt.delete(item.message_id)
+            if (text === "") return
+            drafted.set(item.message_id, (drafted.get(item.message_id) ?? 0) + text.length)
+            item = { ...item, text }
           }
           // The generated contract types come from the hub's models, and a test keeps them in step.
           items.push(item as Item<typeof method>)
@@ -469,6 +483,10 @@ function parseReply(data: unknown): Reply | undefined {
   }
   if (frame.type === "end") return { type: "end", id: frame.id }
   return undefined
+}
+
+function isStreamUpdate(item: object): item is StreamUpdate {
+  return isRecord(item) && typeof item.message_id === "string" && typeof item.text === "string"
 }
 
 function isErrorEnvelope(value: unknown): value is ErrorEnvelope {

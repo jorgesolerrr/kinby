@@ -21,9 +21,12 @@ from kinby.contracts import (
     Event,
     EventType,
     FrameType,
+    MessageCompleted,
     MessageDelta,
+    MessageStatus,
     Payload,
     Scope,
+    StreamUpdate,
     ThreadCreateResult,
     ThreadTurnInterruptCommand,
     TurnCompleted,
@@ -36,7 +39,8 @@ from kinby.core.contract_server import (
     SUBSCRIPTION_QUEUE_LIMIT,
     ContractServer,
 )
-from kinby.core.dispatcher import Dispatcher, ScheduledDispatcher
+from kinby.core.dispatcher import Dispatcher, ScheduledDispatcher, build_dispatcher
+from kinby.core.events import EventLog
 from kinby.core.receiver import Receiver
 from kinby.core.turns import TurnOutcome
 from kinby.instance import Instance, Serve
@@ -117,14 +121,16 @@ async def call(socket: aiohttp.ClientWebSocketResponse, method: str, **params: o
     )
 
 
-async def subscribe(socket: aiohttp.ClientWebSocketResponse, thread_id: UUID) -> None:
+async def subscribe(
+    socket: aiohttp.ClientWebSocketResponse, thread_id: UUID, after_sequence: int = 0
+) -> None:
     await socket.send_str(
         json.dumps(
             {
                 "type": "subscribe",
                 "id": "1",
                 "method": "thread.subscribe",
-                "params": {"thread_id": str(thread_id)},
+                "params": {"thread_id": str(thread_id), "after_sequence": after_sequence},
             }
         )
     )
@@ -328,6 +334,44 @@ def test_a_subscription_past_its_queue_limit_ends_with_a_retryable_error(tmp_pat
         assert received["error"]["code"] == ErrorCode.RESOURCE_EXHAUSTED.value
         assert received["error"]["retryable"] is True
         assert ended == {"type": FrameType.END.value, "id": "1"}
+
+    asyncio.run(scenario())
+
+
+def test_a_reader_back_mid_answer_gets_the_draft_so_far_once_and_its_head_stays(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        thread_id, turn_id, message_id = uuid4(), uuid4(), uuid4()
+        event_log = EventLog(tmp_path)
+        started = await event_log.append(thread_id, turn_id, STARTED)
+        async with served_dispatcher(build_dispatcher(tmp_path, event_log=event_log)) as address:
+            async with connected(address) as socket:
+                await subscribe(socket, thread_id)
+                await frame(socket)
+                await frame(socket)
+                await event_log.update_draft(
+                    thread_id, StreamUpdate(message_id=message_id, text="Hel")
+                )
+                streamed = await frame(socket)
+            await event_log.update_draft(thread_id, StreamUpdate(message_id=message_id, text="lo"))
+            async with connected(address) as socket:
+                await subscribe(socket, thread_id, after_sequence=started.sequence)
+                subscribed = await frame(socket)
+                draft = await frame(socket)
+                completed = await event_log.append(
+                    thread_id,
+                    turn_id,
+                    MessageCompleted(
+                        message_id=message_id, text="Hello", status=MessageStatus.COMPLETED
+                    ),
+                )
+                ended = await frame(socket)
+
+        assert streamed["item"] == {"message_id": str(message_id), "text": "Hel"}
+        assert subscribed["head_sequence"] == started.sequence
+        assert draft["item"] == {"message_id": str(message_id), "text": "Hello"}
+        assert _event(ended) == completed
 
     asyncio.run(scenario())
 

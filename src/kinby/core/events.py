@@ -15,10 +15,13 @@ from kinby.contracts import (
     DeliveryId,
     Event,
     EventType,
+    MessageCompleted,
     Payload,
     RoutineName,
     SignalReceived,
     Stream,
+    StreamUpdate,
+    is_turn_closing,
 )
 from kinby.core.clock import utc_now
 from kinby.instance.database import DELIVERY_ID, open_database
@@ -127,7 +130,10 @@ class EventLog:
         self._using_db = threading.Lock()
         self._clock = clock
         self._lock = asyncio.Lock()
-        self._subscribers: dict[UUID, set[asyncio.Queue[Event]]] = {}
+        self._subscribers: dict[UUID, set[asyncio.Queue[Event | StreamUpdate]]] = {}
+        #: Each thread's live drafts, by message id, as the chunks they grew by. Only memory holds
+        #: them, so a restart loses them (ADR 0141).
+        self._drafts: dict[UUID, dict[UUID, list[str]]] = {}
 
     async def append(
         self,
@@ -136,6 +142,14 @@ class EventLog:
         payload: Payload,
     ) -> Event:
         return await self._append(thread_id, turn_id, payload)
+
+    async def update_draft(self, thread_id: UUID, update: StreamUpdate) -> None:
+        """Grow a draft and hand *update* to the thread's subscribers, storing nothing."""
+        async with self._lock:
+            drafts = self._drafts.setdefault(thread_id, {})
+            drafts.setdefault(update.message_id, []).append(update.text)
+            for subscriber in self._subscribers.get(thread_id, set()):
+                subscriber.put_nowait(update)
 
     async def append_delivery(
         self, thread_id: UUID, turn_id: UUID, arrival: SignalReceived, body: str
@@ -201,6 +215,11 @@ class EventLog:
                         "INSERT INTO waiting_deliveries VALUES (?, ?)",
                         (str(turn_id), waiting_body),
                     )
+            if isinstance(payload, MessageCompleted):
+                self._end_draft(thread_id, payload.message_id)
+            elif is_turn_closing(payload):
+                # A thread runs one turn at a time, so its drafts end with the turn.
+                self._drafts.pop(thread_id, None)
             for subscriber in self._subscribers.get(thread_id, set()):
                 subscriber.put_nowait(event)
         return event
@@ -209,11 +228,16 @@ class EventLog:
         self,
         thread_id: UUID,
         after_sequence: int = 0,
-    ) -> Stream[Event]:
-        """Take the head sequence and the replay under the lock, so neither misses an append."""
-        subscriber: asyncio.Queue[Event] = asyncio.Queue()
+    ) -> Stream[Event | StreamUpdate]:
+        """Take the head sequence, the replay and the drafts under the lock, so none misses an
+        append or an update."""
+        subscriber: asyncio.Queue[Event | StreamUpdate] = asyncio.Queue()
         async with self._lock:
-            replay = self.thread_events(thread_id, after_sequence)
+            replay: list[Event | StreamUpdate] = [*self.thread_events(thread_id, after_sequence)]
+            replay += [
+                StreamUpdate(message_id=message_id, text="".join(chunks))
+                for message_id, chunks in self._drafts.get(thread_id, {}).items()
+            ]
             with self._using_db:
                 head = self._db.execute(
                     "SELECT sequence FROM heads WHERE thread_id = ?", (str(thread_id),)
@@ -229,21 +253,27 @@ class EventLog:
     async def _deliver(
         self,
         thread_id: UUID,
-        subscriber: asyncio.Queue[Event],
-        replay: list[Event],
+        subscriber: asyncio.Queue[Event | StreamUpdate],
+        replay: list[Event | StreamUpdate],
         after_sequence: int,
-    ) -> AsyncGenerator[Event]:
+    ) -> AsyncGenerator[Event | StreamUpdate]:
         try:
-            for event in replay:
-                yield event
+            for item in replay:
+                yield item
             while True:
-                event = await subscriber.get()
-                if event.sequence > after_sequence:
-                    yield event
+                item = await subscriber.get()
+                if isinstance(item, StreamUpdate) or item.sequence > after_sequence:
+                    yield item
         finally:
             self._drop(thread_id, subscriber)
 
-    def _drop(self, thread_id: UUID, subscriber: asyncio.Queue[Event]) -> None:
+    def _end_draft(self, thread_id: UUID, message_id: UUID) -> None:
+        drafts = self._drafts.get(thread_id, {})
+        drafts.pop(message_id, None)
+        if not drafts:
+            self._drafts.pop(thread_id, None)
+
+    def _drop(self, thread_id: UUID, subscriber: asyncio.Queue[Event | StreamUpdate]) -> None:
         subscribers = self._subscribers.get(thread_id)
         if subscribers is None:
             return
