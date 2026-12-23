@@ -1,6 +1,7 @@
 """Updating a managed instance from an explicitly selected, prepared immutable image."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from dataclasses import replace
 
 from kinby.contracts import (
@@ -243,6 +244,65 @@ def test_a_replacement_that_does_not_boot_fails_and_starts_no_older_image(tmp_pa
         assert [instance.state for instance in recovery.instances] == [RecoveredState.FAILED]
         assert "update" in recovery.instances[0].detail
         assert runtime.started == [str(created.instance_id)] * 2
+
+    asyncio.run(scenario())
+
+
+def test_a_replacement_that_refuses_its_database_fails_the_update_with_the_reason(tmp_path):
+    async def scenario() -> None:
+        runtime = FailingBoot()
+        runtime.log_output = (
+            b"booted\n"
+            b"instance.sqlite was not upgraded: revision 0002 failed: disk I/O error. It keeps "
+            b"the schema, rows and revision it had.\n\n"
+        )
+        hub = hub_at(
+            tmp_path / "hub", runtime=runtime, images=CandidateImages(), control=FakeControl()
+        )
+        client = hub_client(hub)
+        created = await started_instance(client, hub)
+
+        accepted = await client.call(
+            INSTANCE_UPDATE,
+            InstanceUpdateCommand(instance_id=created.instance_id, revision="v0.2.0"),
+        )
+        assert isinstance(accepted, LifecycleOperationResult)
+        outcome = await finished_operation(client, accepted)
+
+        assert outcome.state is OperationState.FAILED
+        assert outcome.detail.endswith(
+            "exited (1). instance.sqlite was not upgraded: revision 0002 failed: disk I/O "
+            "error. It keeps the schema, rows and revision it had."
+        )
+
+    asyncio.run(scenario())
+
+
+class UnreadableLogs(FailingBoot):
+    def logs(self, instance_id: str, *, tail: int | None = None) -> AsyncIterator[bytes]:
+        raise RuntimeError("the log driver is gone")
+
+
+def test_a_replacement_whose_output_cannot_be_read_still_fails_with_why_it_stopped(tmp_path):
+    async def scenario() -> None:
+        runtime = UnreadableLogs()
+        hub = hub_at(
+            tmp_path / "hub", runtime=runtime, images=CandidateImages(), control=FakeControl()
+        )
+        client = hub_client(hub)
+        created = await started_instance(client, hub)
+
+        accepted = await client.call(
+            INSTANCE_UPDATE,
+            InstanceUpdateCommand(instance_id=created.instance_id, revision="v0.2.0"),
+        )
+        assert isinstance(accepted, LifecycleOperationResult)
+        outcome = await finished_operation(client, accepted)
+
+        assert outcome.state is OperationState.FAILED
+        assert outcome.detail == (
+            "The replacement container stopped before the instance answered: exited (1)."
+        )
 
     asyncio.run(scenario())
 
